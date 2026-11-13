@@ -12,6 +12,7 @@ Supported (cube = red|green|blue or "cube 1..3", the first/second/third cube):
     place|put|move|drop|bring|take|carry|send ... [the] <cube> in|into|to|on|at [zone] <n>
     cube 2 to zone 2                      stack <cube> on [top of] <cube>      put blue on red
     all cubes to zone 3                   stack all in zone 2                  home | reset | park
+    reset the cubes | reset red           put all cubes back to start          (cubes back to their start spots)
 Conveyor (moving-cube pick, see sim/belt_task.py):
     start|stop [the] conveyor|belt        turn the belt on|off                 set conveyor speed to 4 [cm per second]
     feed [the] red cube [on|onto the conveyor|belt]                            put the red cube on the belt
@@ -37,6 +38,9 @@ PLACE_VERBS = {"place", "put", "move", "drop", "bring", "take", "carry", "send",
                "push", "shift", "lay"}
 STACK_VERBS = {"stack", "pile", "tower"}
 HOME_WORDS = {"home", "reset", "park", "rest"}
+RESET_WORDS = {"reset", "restore", "respawn", "reposition"}         # + a cube word / "all" = cubes back to their start spots
+RESET_EXTRA = {"restore", "respawn", "reposition"}                   # not HOME_WORDS: alone they mean nothing
+BACK_WORDS = {"original", "initial", "beginning", "start", "starting", "default"}
 PREPS = {"in", "into", "to", "on", "onto", "at", "inside", "within", "over", "upon", "unto"}
 ALL_WORDS = {"all", "every", "each", "everything", "both"}
 FILLERS = {"the", "a", "an", "please", "robot", "arm", "can", "you", "now", "just", "it", "then", "of", "top", "number",
@@ -51,6 +55,7 @@ STOP_WORDS = {"stop", "halt", "pause", "off", "disable", "kill", "shut", "end", 
 START_WORDS = {"start", "run", "on", "enable", "begin", "activate", "resume", "power", "turn", "switch", "go", "launch", "engage"}
 BELT_MAX_CM_S = 6.0
 BELT_ACTIONS = ("belt_start", "belt_stop", "belt_speed", "feed", "pick_belt")
+ALL_ACTIONS = ("place", "stack", "home", "reset") + BELT_ACTIONS
 
 _NUMW = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+point\s+(?:zero|one|two|three|four|five|six|seven|eight|nine))?"
 _NUM = r"(?:\d+(?:[.,]\d+)?|" + _NUMW + ")"
@@ -66,7 +71,7 @@ _WORD_NUM = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "s
 
 @dataclass
 class Task:
-    action: str                         # "place" | "stack" | "home" | "belt_start" | "belt_stop" | "belt_speed" | "feed" | "pick_belt"
+    action: str                         # "place" | "stack" | "home" | "reset" | "belt_start" | "belt_stop" | "belt_speed" | "feed" | "pick_belt"
     cube: Optional[int] = None
     zone: Optional[int] = None          # place / pick_belt: target zone
     onto: Optional[int] = None          # stack: the cube it goes on
@@ -81,6 +86,8 @@ class Task:
         c = "%s (cube %d)" % (n.get(self.cube, "?"), self.cube) if self.cube else ""
         if self.action == "home":
             return "home"
+        if self.action == "reset":
+            return ("reset %s to its start spot" % c) if self.cube else "reset all cubes to their start spots"
         if self.action == "belt_start":
             return "start the conveyor"
         if self.action == "belt_stop":
@@ -100,6 +107,8 @@ class Task:
         n = names or DEFAULT_CUBES
         if self.action == "home":
             return "home"
+        if self.action == "reset":
+            return "reset_%s" % n.get(self.cube, "cube%s" % self.cube) if self.cube else "reset_all"
         if self.action in ("belt_start", "belt_stop"):
             return self.action.replace("_", "")
         if self.action == "belt_speed":
@@ -259,8 +268,12 @@ def _tokenize_clause(toks: List[str]) -> List[Item]:
             items.append(("verb", "stack"))
         elif w in PLACE_VERBS:
             items.append(("verb", "place"))
+        elif w in RESET_EXTRA:
+            items.append(("home", w))
         elif w in HOME_WORDS:
             items.append(("home", w))
+        elif w in BACK_WORDS:
+            items.append(("back", w))
         elif w in PREPS:
             items.append(("prep", w))
         elif w in ("top",) and items and items[-1] == ("prep", "on"):
@@ -363,6 +376,21 @@ def finalize(raw: List[Task], names, zones, scene, res: Optional[ParseResult] = 
     return res
 
 
+def _is_reset(items: List[Item], text_c: str) -> bool:
+    """'reset the cubes', 'reset all', 'restore red', 'put all cubes back to start': cubes back to their start spots.
+    A bare 'reset' (no cube word, no 'all') stays 'home'."""
+    kinds = [k for k, _ in items]
+    if "zone" in kinds or "belt" in kinds or any(k == "verb" and v in ("stack", "feed", "pickbelt") for k, v in items):
+        return False
+    has_cube = "all" in kinds or any(k == "cube" for k in kinds)
+    if not has_cube:
+        return False
+    if any(k == "home" and v in RESET_WORDS for k, v in items):
+        return True
+    toks = text_c.split()
+    return ("back" in toks or "return" in toks) and any(k == "back" for k in kinds)
+
+
 def _interpret(items: List[Item], text_c: str, names, zones, scene, out: List[Task], res: ParseResult):
     kinds = [k for k, _ in items]
     cubes = [v for k, v in items if k == "cube"]
@@ -379,10 +407,18 @@ def _interpret(items: List[Item], text_c: str, names, zones, scene, out: List[Ta
         else:
             out.append(Task("belt_speed", value=v, text=text_c))
         return
+    if _is_reset(items, text_c) and not zlist:
+        named = [c for c in cubes if c is not None]
+        if named and not has_all:
+            for c in named:
+                out.append(Task("reset", c, text=text_c))
+        else:
+            out.append(Task("reset", text=text_c))
+        return
     if any(k == "home" for k in kinds) and not cubes and not zlist:
         out.append(Task("home", text=text_c))
         return
-    if not items or all(k == "unk" for k in kinds):
+    if not items or all(k in ("unk", "back") for k in kinds):
         res.errors.append("did not understand '%s'" % text_c)
         return
     bad = [v for k, v in items if k == "badcube"]

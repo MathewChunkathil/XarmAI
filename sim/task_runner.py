@@ -82,6 +82,7 @@ class TaskRunner:
         self.fp = P.cfg["gripper"].get("finger_footprint") or {}
         self.records: List[dict] = []
         self._belt = None
+        self.start_pos: Dict[int, tuple] = {}          # cube -> (x_m, y_m, yaw_rad) start spot ("reset the cubes" target)
 
     @property
     def belt(self):
@@ -107,6 +108,25 @@ class TaskRunner:
         self.rec[n] = {"x": x, "y": y, "z": self.table_z + self.edge / 2, "yaw": yaw,
                        "src": "layout (set by user / sliders)", "zone": None}
         self.release_supports(n)
+
+    def reset_cubes(self, numbers=None):
+        """Teleport cubes back to their start spots (self.start_pos). numbers=None -> every cube in the scene.
+        Returns the list of cube numbers that were moved. Per-cube use: reset_cubes([n])."""
+        todo = [n for n in (self.in_scene() if numbers is None else numbers) if n in self.w.cubes and n in self.start_pos]
+        if self.w.cube_attached is not None:
+            self.w.detach_cube()
+        for n in todo:
+            x, y, yaw = self.start_pos[n]
+            self.put_cube(n, x, y, yaw, settle=0)
+        for _ in range(M["settle_steps"] // 4 if todo else 0):      # one short common settle (all cubes were dropped from rest height 0)
+            self.w.p.stepSimulation()
+        return todo
+
+    def _run_reset(self, task, idx, rec):
+        moved = self.reset_cubes(None if task.cube is None else [task.cube])
+        rec["outcome"] = "SUCCESS" if moved or task.cube is None else "PRECONDITION_FAIL"
+        rec["detail"] = ("reset %s to start spots" % ", ".join(self.names.get(n, str(n)) for n in moved)) if moved else "no cube to reset"
+        return rec
 
     def remove_cube(self, n):
         if n in self.w.cubes:
@@ -322,6 +342,8 @@ class TaskRunner:
         log = P.log
         if task.action == "home":
             return self._run_home(task, idx, rec)
+        if task.action == "reset":
+            return self._run_reset(task, idx, rec)
         if task.action in cmd.BELT_ACTIONS:
             if task.action == "pick_belt":
                 return self.belt.run_pick(task, idx, meta, rec, t0)

@@ -1,0 +1,478 @@
+"""Widget builders + layout application for the control app (Dear PyGui).  SIMULATION ONLY.
+
+build_all(app) creates every widget once (tags are stable: sim_app.py reads / writes them). apply_layout(app) places and
+sizes every block from the real viewport (sim/ui_layout.py) and re-applies fixed widths after a text-size change.
+`app` supplies: names, cs, R, w, belt, th (button themes), pal, U (UI scale), big / emoji_font (fonts), callbacks (on_*).
+"""
+import math
+
+import numpy as np
+
+from sim import ui_layout as ul
+from sim.ui_theme import CHIP
+
+DEG = "°"
+MIC_IDLE = "\U0001F3A4 Hold to talk / SPACE"
+HEALTH_KEYS = ("mic", "gpu", "ollama", "calib", "voice")
+HEALTH_LABELS = {"mic": "Microphone", "gpu": "GPU (voice)", "ollama": "Brain (Ollama)", "calib": "Calibration",
+                 "voice": "Voice model"}
+HELP_TEXT = (
+    "KEYS\n"
+    "  SPACE   hold to talk (release to send)\n"
+    "  ESC     STOP NOW - halts the arm at once\n"
+    "  Enter   run the typed command\n"
+    "  Y / N   answer the 'Did you mean ...?' card\n"
+    "  R       reset all cubes to their start spots\n"
+    "  ?       this help\n"
+    "\n"
+    "TALK\n"
+    "  Type or say: put the green cube in zone 2, stack red on blue,\n"
+    "  start the conveyor, reset the cubes. Spoken commands are always\n"
+    "  confirmed first (Yes / No or Y / N).\n"
+    "\n"
+    "STATUS COLOURS\n"
+    "  green = OK   amber = waiting / warning   red = problem\n"
+    "\n"
+    "Walkthrough and click-to-act are coming in the next versions.")
+
+
+# ------------------------------------------------------------------------------------------------ helpers
+def text(app, dpg, label, role=None, **kw):
+    """add_text whose colour follows the palette role (restyled when contrast changes)."""
+    col = app.pal[role] if role else None
+    if col is not None:
+        kw["color"] = col
+    item = dpg.add_text(label, **kw)
+    if role:
+        app.roles.append((item, role))
+    return item
+
+
+def title(app, dpg, label, **kw):
+    t = text(app, dpg, label.upper(), "accent", **kw)
+    dpg.add_separator()
+    return t
+
+
+def size(app, tag, w=None, h=None):
+    """Remember a logical size (or a callable L -> logical size) for a widget; apply_sizes() applies it."""
+    app.sizes[tag] = (w, h)
+    return tag
+
+
+def panel(app, dpg, tag, border=True, **kw):
+    size(app, tag)
+    return dpg.child_window(tag=tag, width=200, height=100, border=border, no_scrollbar=kw.pop("no_scrollbar", True), **kw)
+
+
+def btn(app, dpg, label, tag, cb=None, w=None, h=28, theme=None, user=None, **kw):
+    b = dpg.add_button(label=label, tag=tag, callback=cb, user_data=user, width=100, height=20, **kw)
+    size(app, tag, w, h)
+    if theme is not None:
+        dpg.bind_item_theme(b, theme)
+    return b
+
+
+# ------------------------------------------------------------------------------------------------ build
+def build_all(app):
+    dpg = app.dpg
+    with dpg.window(tag="main", no_title_bar=True, no_move=True, no_resize=True, no_scrollbar=True, no_collapse=True):
+        _banner(app, dpg)
+        _chips(app, dpg)
+        _talk(app, dpg)
+        _map(app, dpg)
+        _cam(app, dpg)
+        _info(app, dpg)
+        _cubes(app, dpg)
+        _belt(app, dpg)
+        _last(app, dpg)
+        _bottom(app, dpg)
+    _tips(app, dpg)
+    _details(app, dpg)
+    _health_popup(app, dpg)
+    _help_popup(app, dpg)
+
+
+def _banner(app, dpg):
+    with panel(app, dpg, "p_banner"):
+        t = text(app, dpg, "Starting ...", "text", tag="b_text")
+        if app.big:
+            dpg.bind_item_font(t, app.big)
+        dpg.add_progress_bar(tag="b_bar", width=-1, height=16, default_value=0.0, overlay="")
+        size(app, "b_bar", -1, 16)
+    btn(app, dpg, "STOP NOW   (Esc)", "b_estop", app.on_estop, ul.STOP_W, ul.BANNER_H, app.th["stop"])
+    if app.big:
+        dpg.bind_item_font("b_estop", app.big)
+
+
+def _chips(app, dpg):
+    with dpg.group(horizontal=True, tag="g_chips"):
+        for tag in ("chip_cal", "chip_voice", "chip_brain", "chip_belt"):
+            btn(app, dpg, "...", tag, app.on_chip, 208, 28, app.th["chip_wait"])
+    text(app, dpg, "SIMULATION ONLY", "amber", tag="t_sim")
+
+
+def _talk(app, dpg):
+    with panel(app, dpg, "p_talk"):
+        title(app, dpg, "Talk")
+        dpg.add_input_text(tag="cmd_in", hint="place the green cube in zone 1 and stack red on green", width=-1,
+                           on_enter=True, callback=app.on_cmd_enter)
+        with dpg.group(horizontal=True):
+            btn(app, dpg, "Run", "b_run", lambda: app.submit_command(dpg.get_value("cmd_in"), "text"), 64, 30, app.th["primary"])
+            btn(app, dpg, "Stop after this task", "b_stop", app.on_stop, -1, 30, app.th["ghost"], enabled=False)
+        with dpg.group(horizontal=True):
+            btn(app, dpg, MIC_IDLE, "b_mic", None, lambda L: 0.60 * L["left"].w / app.U - 20, 30, app.th["ghost"], enabled=False)
+            if app.emoji_font:
+                dpg.bind_item_font("b_mic", app.emoji_font)
+            with dpg.tooltip("b_mic"):
+                dpg.add_text("Voice: loading...", tag="mic_tip")
+            import sim.tts as tts
+            dpg.add_checkbox(label="Speak", tag="ck_speak", default_value=app.cfg["voice"]["speak_replies"] and tts.available(),
+                             callback=app.on_speak)
+        dpg.add_progress_bar(tag="v_level", width=-1, height=18, default_value=0.0, overlay="Voice: loading...")
+        size(app, "v_level", -1, 18)
+        text(app, dpg, "", "soft", tag="v_heard", wrap=0, show=False)
+        text(app, dpg, "Brain: checking ...", "muted", tag="brain_line", wrap=0)
+        text(app, dpg, "Thinking ...", "amber", tag="cmd_think", show=False)
+        with dpg.group(tag="confirm_box", show=False):
+            text(app, dpg, "", "amber", tag="confirm_q", wrap=0)
+            with dpg.group(horizontal=True):
+                btn(app, dpg, "Yes, do it  (Y)", "b_yes", lambda: app.submit_command("yes", "text"),
+                    lambda L: L["left"].w / app.U / 2 - 24, 30, app.th["primary"])
+                btn(app, dpg, "No  (N)", "b_no", lambda: app.submit_command("no", "text"), -1, 30, app.th["ghost"])
+        text(app, dpg, "", "soft", tag="cmd_echo", wrap=0)
+        text(app, dpg, "", "red", tag="cmd_err", wrap=0, show=False)
+        text(app, dpg, "TRY (click, then Enter)", "muted")
+        ex = (("Red to zone 1", "put the red cube in zone 1"), ("Stack red on green", "stack red on green"),
+              ("All cubes to zone 3", "put all cubes in zone 3"), ("Reset the cubes", "reset the cubes"),
+              ("Start the belt", "start the conveyor"), ("Go home", "home"))
+        for row in range(0, len(ex), 2):
+            with dpg.group(horizontal=True):
+                for k, (lab, cmdtxt) in enumerate(ex[row:row + 2]):
+                    tg = "ex_%d" % (row + k)
+                    btn(app, dpg, lab, tg, app.on_example, (lambda L: L["left"].w / app.U / 2 - 22) if k == 0 else -1, 28,
+                        app.th["ghost"], user=cmdtxt)
+        text(app, dpg, "No tasks yet. Type or say a command, or click an example above.", "muted", tag="t_empty", wrap=0)
+        with dpg.child_window(width=-1, height=-1, border=False, tag="c_tasks"):
+            with dpg.table(tag="t_task", header_row=True, row_background=True, borders_innerH=True,
+                           policy=dpg.mvTable_SizingStretchProp, scrollY=True, height=-1):
+                for c_, wd in (("#", 0.3), ("Task", 3.4), ("Status", 1.1), ("Err mm", 0.9)):
+                    dpg.add_table_column(label=c_, init_width_or_weight=wd)
+
+
+def _map(app, dpg):
+    with panel(app, dpg, "p_map"):
+        title(app, dpg, "Scene map (top view)")
+        dpg.add_drawlist(width=100, height=100, tag="dl_map")
+
+
+def _cam(app, dpg):
+    with panel(app, dpg, "p_cam"):
+        title(app, dpg, "Camera - C270 (simulated)")
+        dpg.add_image("tex_cam", tag="img_cam", width=100, height=56)
+
+
+def _info(app, dpg):
+    with panel(app, dpg, "p_info", no_scrollbar=False):
+        title(app, dpg, "What is where")
+        for n in app.names:
+            with dpg.group(horizontal=True):
+                r_, g_, b_ = app.R.cube_set[n].rgb
+                dpg.add_button(label=" ", tag="i_sw_%d" % n, width=16, height=16)
+                size(app, "i_sw_%d" % n, 16, 16)
+                dpg.bind_item_theme("i_sw_%d" % n, app.th["cube"][n][True])
+                text(app, dpg, "%s (cube %d)" % (app.names[n].title(), n), "text", tag="i_name_%d" % n)
+            text(app, dpg, "-", "muted", tag="i_where_%d" % n, wrap=0)
+        dpg.add_spacer(height=4)
+        title(app, dpg, "Key")
+        for n, z in enumerate(app.R.zones):
+            c = z["color_rgb"]
+            dpg.add_text("ZONE %d  place zone" % z["number"], color=tuple(c))
+        text(app, dpg, "PICK ZONE  where cubes start", "muted")
+        text(app, dpg, "BELT  amber frame = catch window", "muted")
+        dpg.add_spacer(height=4)
+        title(app, dpg, "Last command")
+        text(app, dpg, "-", "soft", tag="i_last", wrap=0)
+
+
+def _cubes(app, dpg):
+    with panel(app, dpg, "p_cubes", no_scrollbar=False):
+        title(app, dpg, "Cubes")
+        with dpg.group(horizontal=True):
+            for n in app.names:
+                with dpg.group():
+                    b = btn(app, dpg, "%s (%d)" % (app.names[n].title(), n), "cb_%d" % n, app.on_select,
+                            lambda L: (L["cubes"].w / app.U - 40) / 3, 28, user=n)
+                    dpg.bind_item_theme(b, app.th["cube"][n][n == app.sel])
+                    dpg.add_checkbox(label="in scene", tag="ck_%d" % n, default_value=app.cs[n]["on"], callback=app.on_toggle,
+                                     user_data=n)
+        text(app, dpg, "Sliders move: red cube", "muted", tag="t_sel")
+        for lab, tag, rng, dv, fmt in (("X", "sl_x", app.bx, 0.5 * sum(app.bx), "%.0f mm"),
+                                       ("Y", "sl_y", app.by, 0.5 * sum(app.by), "%.0f mm"),
+                                       ("Yaw", "sl_w", (-180, 180), 0.0, "%.0f " + DEG)):
+            with dpg.group(horizontal=True):
+                text(app, dpg, lab, "muted")
+                dpg.add_spacer(width=10, tag="sp_" + tag)
+                size(app, "sp_" + tag, 14 if lab == "Yaw" else 30, None)
+                dpg.add_slider_float(tag=tag, min_value=rng[0], max_value=rng[1], default_value=dv, format=fmt, width=-1,
+                                     callback=app.on_slider)
+        third = lambda L: (L["cubes"].w / app.U - 40) / 3      # noqa: E731
+        with dpg.group(horizontal=True):
+            for lab, tag, r in (("Random pose", "b_rand", "random"), ("Centre", "b_centre", "centre"),
+                                ("Random layout", "b_layout", "layout")):
+                btn(app, dpg, lab, tag, lambda s_, a_, u: app.req.append(u), third, 30, app.th["ghost"], user=r)
+        with dpg.group(horizontal=True):
+            btn(app, dpg, "Reset all cubes  (R)", "b_reset", app.on_reset_all, lambda L: 0.5 * L["cubes"].w / app.U - 16, 32,
+                app.th["primary"])
+            btn(app, dpg, "Save as start", "b_savestart", app.on_save_start, -1, 32, app.th["ghost"])
+        with dpg.group(horizontal=True):
+            btn(app, dpg, "Pick & Place", "b_pick", lambda: app.req.append("pick"), 104, 32, app.th["primary"])
+            text(app, dpg, "zone", "muted")
+            dpg.add_combo(("1", "2", "3"), default_value="1", tag="cb_zone", width=54)
+            size(app, "cb_zone", 54, None)
+            btn(app, dpg, "Home", "b_home", lambda s, a, u: app.req.append(u), -1, 32, app.th["ghost"], user="home")
+
+
+def _belt(app, dpg):
+    with panel(app, dpg, "p_belt", no_scrollbar=False):
+        with dpg.group(horizontal=True):
+            text(app, dpg, "CONVEYOR", "accent")
+            text(app, dpg, "stopped", "muted", tag="belt_state")
+            text(app, dpg, "(?)", "amber", tag="belt_help")
+            with dpg.tooltip("belt_help"):
+                dpg.add_text(app.BELT_HELP, wrap=int(app.U * 340))
+        dpg.add_separator()
+        with dpg.group(horizontal=True):
+            btn(app, dpg, "Start belt", "b_belt", app.on_belt_toggle, 104, 28, app.th["primary"])
+            dpg.add_slider_float(tag="sl_belt", min_value=0.0, max_value=6.0, format="%.1f cm/s", width=-1,
+                                 default_value=app.cfg["belt"]["speed_cm_s"], callback=app.on_belt_speed)
+        with dpg.group(horizontal=True):
+            text(app, dpg, "Feed", "muted")
+            dpg.add_combo(tuple(app.names[n] for n in app.names), default_value=app.names.get(app.cfg["belt"]["feed_cube"], app.names[1]),
+                          tag="cb_feed", width=86)
+            size(app, "cb_feed", 86, None)
+            btn(app, dpg, "Feed cube", "b_feed", app.on_feed, -1, 28, app.th["ghost"])
+        with dpg.group(horizontal=True):
+            dpg.add_checkbox(label="Pick from belt to zone", tag="ck_beltpick", default_value=app.cfg["belt"]["auto_catch"])
+            dpg.add_combo(("1", "2", "3"), default_value=str(app.cfg["belt"]["catch_zone"]), tag="cb_beltzone", width=-1)
+        dpg.add_separator()
+        text(app, dpg, "-", "soft", tag="i_belt", wrap=0)
+
+
+def _last(app, dpg):
+    with panel(app, dpg, "p_last"):
+        with dpg.group(horizontal=True):
+            text(app, dpg, "LAST RUN", "accent")
+            t = text(app, dpg, "-", "muted", tag="lr_outcome")
+        dpg.add_separator()
+        text(app, dpg, "Nothing has run yet.", "soft", tag="lr_text", wrap=0)
+
+
+def _bottom(app, dpg):
+    with dpg.group(horizontal=True, tag="g_bot_l"):
+        btn(app, dpg, "Show details", "b_details", app.on_details, 120, 36, app.th["ghost"])
+        btn(app, dpg, "Make PDF report", "b_report", app.on_report, 150, 36, app.th["primary"])
+        btn(app, dpg, "Help  (?)", "b_help", app.on_help, 86, 36, app.th["ghost"])
+        btn(app, dpg, "3D window", "b_3d", app.on_3d, 100, 36, app.th["ghost"])
+        text(app, dpg, "", "muted", tag="t_report")
+    with dpg.group(horizontal=True, tag="g_bot_r"):
+        text(app, dpg, "Speed", "muted")
+        dpg.add_slider_float(tag="sl_speed", min_value=0.25, max_value=4.0, default_value=app.cfg["playback_speed"], format="%.2fx",
+                             width=120, callback=app.on_speed)
+        size(app, "sl_speed", 120, None)
+        text(app, dpg, "Text size", "muted")
+        btn(app, dpg, "A-", "b_ad", app.on_scale, 40, 36, app.th["ghost"], user=-1)
+        btn(app, dpg, "A+", "b_au", app.on_scale, 40, 36, app.th["ghost"], user=+1)
+        btn(app, dpg, "High contrast", "b_hc", app.on_contrast, 112, 36, app.th["ghost"])
+
+
+TIPS = {"b_estop": "Halts the arm right now and clears the queue. Same as the Esc key.",
+        "b_stop": "Finish the task that is running, skip the rest.",
+        "b_reset": "Put every cube back on its start spot (key: R).",
+        "b_savestart": "Remember where the cubes are now as the start layout.",
+        "b_details": "Kinematics, joint plot, calibration, startup check, log.",
+        "b_3d": "Bring the 3D window to the front, or send it behind.",
+        "b_report": "Build a PDF with the numbers of this session's runs and open it.",
+        "b_hc": "Switch between the normal and the high-contrast colours.",
+        "chip_voice": "Click for the startup check.", "chip_brain": "Click for the startup check.",
+        "chip_cal": "Click for the startup check.", "chip_belt": "Conveyor state. The controls are on the right."}
+
+
+def _tips(app, dpg):
+    for tag, msg in TIPS.items():
+        with dpg.tooltip(tag):
+            dpg.add_text(msg)
+
+
+def _details(app, dpg):
+    with dpg.window(tag="details_win", no_title_bar=True, no_move=True, no_resize=True, no_scrollbar=True, no_collapse=True,
+                    show=False, pos=[0, 0], width=400, height=300):
+        with dpg.group(horizontal=True):
+            with panel(app, dpg, "d_kin", no_scrollbar=False):
+                with dpg.group(horizontal=True):
+                    text(app, dpg, "KINEMATICS", "accent")
+                    text(app, dpg, "Phase:", "muted")
+                    text(app, dpg, "idle", "text", tag="k_phase")
+                dpg.add_separator()
+                with dpg.table(tag="t_kin", header_row=True, row_background=True, borders_innerH=True,
+                               policy=dpg.mvTable_SizingStretchProp):
+                    for c_ in ("Joint", "Angle", "deg/s", "Limits"):
+                        dpg.add_table_column(label=c_)
+                    for i in range(5):
+                        with dpg.table_row():
+                            text(app, dpg, "J%d" % (i + 1), "muted")
+                            dpg.add_text("-", tag="k_a%d" % i)
+                            dpg.add_text("-", tag="k_v%d" % i)
+                            lo, hi = np.degrees(app.w.arm_lo[i]), np.degrees(app.w.arm_hi[i])
+                            text(app, dpg, "%.0f..%.0f" % (lo, hi), "muted")
+                with dpg.group(horizontal=True):
+                    for col in ((("TCP x", "k_x"), ("TCP y", "k_y"), ("TCP z", "k_z"), ("Gripper", "k_g")),
+                                (("Roll", "k_r"), ("Pitch", "k_p"), ("Yaw", "k_yaw"))):
+                        with dpg.group():
+                            for lab, tag in col:
+                                with dpg.group(horizontal=True):
+                                    text(app, dpg, lab, "muted")
+                                    dpg.add_text("-", tag=tag)
+            with panel(app, dpg, "d_plot"):
+                text(app, dpg, "JOINT ANGLES", "accent")
+                dpg.add_separator()
+                with dpg.plot(height=-1, width=-1, no_menus=True, no_box_select=True, no_mouse_pos=True):
+                    dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast, outside=True)
+                    dpg.add_plot_axis(dpg.mvXAxis, label="s", tag="ax_x")
+                    dpg.add_plot_axis(dpg.mvYAxis, label="deg", tag="ax_y")
+                    for i, col in enumerate(((255, 110, 110), (255, 180, 80), (120, 220, 120), (90, 170, 255), (190, 130, 255))):
+                        s = dpg.add_line_series([], [], label="J%d" % (i + 1), parent="ax_y", tag="ser%d" % i)
+                        with dpg.theme() as lt:
+                            with dpg.theme_component(dpg.mvLineSeries):
+                                dpg.add_theme_color(dpg.mvPlotCol_Line, col, category=dpg.mvThemeCat_Plots)
+                                dpg.add_theme_style(dpg.mvPlotStyleVar_LineWeight, 2.0 * app.S, category=dpg.mvThemeCat_Plots)
+                        dpg.bind_item_theme(s, lt)
+                    dpg.set_axis_limits("ax_x", -10, 0)
+            with panel(app, dpg, "d_calib", no_scrollbar=False):
+                text(app, dpg, "CALIBRATION", "accent")
+                dpg.add_separator()
+                dpg.add_progress_bar(tag="c_bar", width=-1, height=16, overlay="")
+                size(app, "c_bar", -1, 16)
+                text(app, dpg, "-", "text", tag="c_src", wrap=0)
+                text(app, dpg, "", "muted", tag="c_rms", wrap=0)
+                text(app, dpg, "", "muted", tag="c_ext", wrap=0)
+                btn(app, dpg, "Recalibrate", "b_recal", lambda s, a, u: app.req.append(u), -1, 28, app.th["ghost"], user="recal")
+                dpg.add_spacer(height=2)
+                text(app, dpg, "STARTUP CHECK", "accent")
+                dpg.add_separator()
+                _health_rows(app, dpg, "d", compact=True)
+            with panel(app, dpg, "d_last", no_scrollbar=False):
+                text(app, dpg, "LAST RUN", "accent")
+                dpg.add_separator()
+                t = text(app, dpg, "-", "muted", tag="r_outcome")
+                if app.big:
+                    dpg.bind_item_font(t, app.big)
+                text(app, dpg, "", "muted", tag="r_grasp", wrap=0)
+                for lab, tag in (("True pose", "r_true"), ("Estimated", "r_est"), ("Pose error", "r_err"), ("Place error", "r_place")):
+                    text(app, dpg, lab, "muted")
+                    dpg.add_text("-", tag=tag)
+                text(app, dpg, "", "soft", tag="belt_info", wrap=0)
+            with panel(app, dpg, "log_win", no_scrollbar=False):
+                with dpg.group(horizontal=True):
+                    text(app, dpg, "LOG", "accent")
+                    text(app, dpg, "", "muted", tag="t_fps")
+                dpg.add_separator()
+
+
+def _health_rows(app, dpg, pre, compact=False):
+    """One row per check: [status] label [fix button]; the detail text is under the row (popup) or in a tooltip (Details)."""
+    for k in HEALTH_KEYS:
+        dot = "%s_%s_dot" % (pre, k)
+        with dpg.group(horizontal=True):
+            dpg.add_button(label="...", tag=dot, width=52, height=20)
+            size(app, dot, 52, 20)
+            text(app, dpg, HEALTH_LABELS[k], "text", tag="%s_%s_lab" % (pre, k))
+            dpg.add_button(label="fix", tag="%s_%s_fix" % (pre, k), height=22, show=False, callback=app.on_health_fix, user_data=k)
+            size(app, "%s_%s_fix" % (pre, k), None, 22)
+        if compact:
+            with dpg.tooltip(dot):
+                text(app, dpg, "", "muted", tag="%s_%s_txt" % (pre, k))
+        else:
+            text(app, dpg, "", "muted", tag="%s_%s_txt" % (pre, k), wrap=0)
+
+
+def _health_popup(app, dpg):
+    with dpg.window(tag="health_win", label="Startup check", no_move=True, no_resize=True, no_collapse=True, show=False,
+                    width=520, height=400, pos=[100, 100], on_close=app.on_health_close):
+        text(app, dpg, "Startup check. Green means ready. For amber or red, press the fix button.", "soft", wrap=0)
+        dpg.add_separator()
+        _health_rows(app, dpg, "p")
+        dpg.add_separator()
+        with dpg.group(horizontal=True):
+            dpg.add_button(label="Check again", tag="p_recheck", callback=app.on_health_recheck, width=120, height=28)
+            dpg.add_button(label="Close", tag="p_close", callback=app.on_health_close, width=100, height=28)
+            size(app, "p_recheck", 120, 28)
+            size(app, "p_close", 100, 28)
+            text(app, dpg, "", "muted", tag="p_msg")
+
+
+def _help_popup(app, dpg):
+    with dpg.window(tag="help_win", label="Help", no_collapse=True, show=False, width=520, height=470, pos=[200, 120]):
+        dpg.add_text(HELP_TEXT, tag="help_text")
+        dpg.add_spacer(height=6)
+        dpg.add_button(label="Close", tag="h_close", callback=lambda: dpg.configure_item("help_win", show=False), width=100, height=28)
+        size(app, "h_close", 100, 28)
+
+
+# ------------------------------------------------------------------------------------------------ layout
+def _res(v, L, U):
+    """size spec -> pixels: None = leave, -1 = fill, number = logical px, callable(L) = logical px."""
+    if v is None:
+        return None
+    if callable(v):
+        v = v(L)
+    return -1 if v == -1 else max(1, int(round(v * U)))
+
+
+def apply_layout(app, vw, vh):
+    """Place and size every block for a vw x vh (physical px) viewport at the app's UI scale."""
+    dpg, U = app.dpg, app.U
+    L = ul.compute(vw, vh, U, app.details_open)
+    app.L = L
+    place = {"p_banner": "banner", "p_talk": "left", "p_map": "map", "p_cam": "cam", "p_info": "info", "p_cubes": "cubes",
+             "p_belt": "belt", "p_last": "last"}
+    for tag, key in place.items():
+        r = L[key]
+        dpg.configure_item(tag, pos=[r.x, r.y], width=max(1, r.w), height=max(1, r.h), show=r.h > 0)
+    r = L["stop"]
+    dpg.configure_item("b_estop", pos=[r.x, r.y], width=r.w, height=r.h)
+    dpg.configure_item("g_chips", pos=[L["chips"].x, L["chips"].y])
+    dpg.configure_item("t_sim", pos=[L["chips"].x + L["chips"].w - int(130 * U), L["chips"].y + int(6 * U)])
+    b = L["bottom"]
+    dpg.configure_item("g_bot_l", pos=[b.x, b.y + int(2 * U)])
+    right_w = int(U * (46 + 120 + 62 + 40 + 40 + 112 + 8 * 7))
+    dpg.configure_item("g_bot_r", pos=[b.x + b.w - right_w, b.y + int(2 * U)])
+    # drawing areas
+    md, cd = L["map_draw"], L["cam_draw"]
+    dpg.configure_item("img_cam", width=cd.w, height=cd.h)
+    app.map_size = (md.w, md.h)
+    dpg.configure_item("dl_map", width=md.w, height=md.h)
+    # details window
+    d = L["details"]
+    dpg.configure_item("details_win", pos=[d.x, d.y], width=d.w, height=d.h, show=app.details_open)
+    inner_w = d.w - int(24 * U)
+    fr = (("d_kin", 0.23), ("d_plot", 0.17), ("d_calib", 0.22), ("d_last", 0.18), ("log_win", 0.20))
+    for tag, f in fr:
+        dpg.configure_item(tag, width=int(inner_w * f) - int(8 * U), height=d.h - int(18 * U))
+    # fixed widths / heights (after a scale change)
+    for tag, (w, h) in app.sizes.items():
+        kw = {}
+        rw, rh = _res(w, L, U), _res(h, L, U)
+        if rw is not None and tag not in place:
+            kw["width"] = rw
+        if rh is not None and tag not in place:
+            kw["height"] = rh
+        if kw and dpg.does_item_exist(tag) and tag not in ("p_banner", "p_talk", "p_map", "p_cam", "p_info", "p_cubes", "p_belt", "p_last",
+                                                            "d_kin", "d_plot", "d_calib", "d_last", "log_win"):
+            dpg.configure_item(tag, **kw)
+    # health popup centred
+    pw_, ph_ = int(520 * U), int(405 * U)
+    dpg.configure_item("health_win", width=pw_, height=ph_, pos=[max(0, (vw - pw_) // 2), max(0, int(vh * 0.2))])
+    dpg.configure_item("help_win", width=int(540 * U), height=int(500 * U), pos=[max(0, (vw - int(540 * U)) // 2), int(vh * 0.12)])
+    app.layout_key = (vw, vh, app.f, app.details_open)
+    return L

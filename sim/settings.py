@@ -1,0 +1,110 @@
+"""Remembered UI settings (JSON, no GUI imports).  SIMULATION ONLY.
+
+    s = load()                      # dict with every key present (defaults filled in, bad values repaired)
+    s["text_scale"] = 1.15
+    save(s)                         # atomic write
+
+Default file: results/sim_app/settings.json (git-ignored). Unknown keys are kept; wrong types / out-of-range values fall
+back to the default so a hand-edited or old file never breaks the app.
+"""
+import copy
+import json
+import os
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PATH = os.path.join(ROOT, "results", "sim_app", "settings.json")
+VERSION = 1
+TEXT_SCALES = (0.85, 1.0, 1.15, 1.3, 1.5)           # A- / A+ steps
+
+DEFAULTS = {
+    "version": VERSION,
+    "text_scale": 1.0,                  # one of TEXT_SCALES
+    "high_contrast": False,
+    "show_tour": True,                  # first-run walkthrough flag (phase 5 uses it)
+    "details_open": False,
+    "playback_speed": 1.0,              # 0.25 .. 4
+    "viewport": None,                   # [w, h] physical px of the last window, or None
+    "voice": {"speak_replies": True},
+    "belt": {"speed_cm_s": 3.0, "feed_cube": 1, "auto_catch": False, "catch_zone": 1},
+    "start_layout": None,               # {"1": [x_mm, y_mm, yaw_deg], ...}  saved with "Save as start"
+}
+
+
+def _num(v, lo, hi, default):
+    if isinstance(v, bool):
+        return default
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return default
+    if f != f or not (lo <= f <= hi):          # NaN or out of range
+        return default
+    return f
+
+
+def _bool(v, default):
+    return v if isinstance(v, bool) else default
+
+
+def clean(d):
+    """Any dict -> a complete, valid settings dict."""
+    d = d if isinstance(d, dict) else {}
+    out = copy.deepcopy(DEFAULTS)
+    for k, v in d.items():                      # keep unknown keys (newer / older versions)
+        if k not in out:
+            out[k] = v
+    ts = _num(d.get("text_scale"), 0.5, 3.0, 1.0)
+    out["text_scale"] = min(TEXT_SCALES, key=lambda s: abs(s - ts))
+    out["high_contrast"] = _bool(d.get("high_contrast"), False)
+    out["show_tour"] = _bool(d.get("show_tour"), True)
+    out["details_open"] = _bool(d.get("details_open"), False)
+    out["playback_speed"] = _num(d.get("playback_speed"), 0.25, 4.0, 1.0)
+    vp = d.get("viewport")
+    out["viewport"] = ([int(vp[0]), int(vp[1])] if isinstance(vp, (list, tuple)) and len(vp) == 2
+                       and all(isinstance(x, (int, float)) and 600 <= x <= 8000 for x in vp) else None)
+    v = d.get("voice") if isinstance(d.get("voice"), dict) else {}
+    out["voice"] = {"speak_replies": _bool(v.get("speak_replies"), True)}
+    b = d.get("belt") if isinstance(d.get("belt"), dict) else {}
+    out["belt"] = {"speed_cm_s": _num(b.get("speed_cm_s"), 0.0, 6.0, 3.0),
+                   "feed_cube": int(_num(b.get("feed_cube"), 1, 9, 1)),
+                   "auto_catch": _bool(b.get("auto_catch"), False),
+                   "catch_zone": int(_num(b.get("catch_zone"), 1, 9, 1))}
+    sl = d.get("start_layout")
+    out["start_layout"] = None
+    if isinstance(sl, dict):
+        good = {}
+        for k, t in sl.items():
+            try:
+                good[str(int(k))] = [float(t[0]), float(t[1]), float(t[2])]
+            except (TypeError, ValueError, IndexError, KeyError):
+                pass
+        out["start_layout"] = good or None
+    out["version"] = VERSION
+    return out
+
+
+def step_text_scale(cur, direction):
+    """A- (-1) / A+ (+1): next value of TEXT_SCALES (stays at the ends)."""
+    i = min(range(len(TEXT_SCALES)), key=lambda k: abs(TEXT_SCALES[k] - cur))
+    return TEXT_SCALES[max(0, min(len(TEXT_SCALES) - 1, i + direction))]
+
+
+def load(path=PATH):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return clean(json.load(f))
+    except (OSError, ValueError):
+        return clean({})
+
+
+def save(d, path=PATH):
+    """Atomic write; returns True on success (a failing disk never breaks the app)."""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(clean(d), f, indent=2)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False

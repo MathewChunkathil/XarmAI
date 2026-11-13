@@ -1,22 +1,30 @@
 """XarmAI simulation control app (Dear PyGui + clean PyBullet 3D window).  SIMULATION ONLY.
 
-    .venv\\Scripts\\python -I scripts\\sim_app.py
+    .venv/Scripts/python -I scripts/sim_app.py
 
-Two windows side by side: PyBullet 3D view (left, view only) and the Dear PyGui control panel (right).
-Calibration is cached in results/sim_calib/sim_calib.json (loaded in ~1 s; "Recalibrate" reruns it in a
+GUI v2: one screen, no tabs. Top: status banner + STOP NOW + chips. Left: TALK. Middle: scene map + camera + what-is-where.
+Right: cubes + conveyor. Bottom bar: Details (kinematics, calibration, health, log), PDF report, help, text size.
+The PyBullet 3D window docks beside it (or sits behind it on a small screen: "3D view" button).
+Layout maths: sim/ui_layout.py, widgets: sim/ui_build.py, map: sim/ui_scene.py, settings: sim/settings.py,
+startup check: sim/health.py. Calibration is cached in results/sim_calib/sim_calib.json ("Recalibrate" reruns it in a
 background thread). Pick & Place = perceive (C270 sim camera + AprilTags) -> candidates -> IK -> pick -> place.
 Scored headless batch stays in scripts/sim_demo.py.
 
 Threading: PyBullet GUI client and Dear PyGui both live in the MAIN thread. During a (blocking) pick-and-place the
-UI is pumped from the SimWorld.on_step hook, so the window never freezes. Calibration runs in a worker thread with
-its own headless SimWorld (separate DIRECT client).
-Test hook: XARM_APP_TEST=1 (set sliders, press Pick & Place, save screenshots to XARM_APP_SHOTS, exit).
+UI is pumped from the SimWorld.on_step hook, so the window never freezes. STOP NOW / ESC sets a flag that raises
+sim.safety.EmergencyStop from that hook (hard abort, caught in the main loop). Calibration runs in a worker thread
+with its own headless SimWorld (separate DIRECT client).
+Test hooks: XARM_APP_TEST=1 (set sliders, press Pick & Place, save screenshots to XARM_APP_SHOTS, exit),
+XARM_APP_VIEWPORT=1366x768 (force the control window size), XARM_APP_SCALE=1.0 (force the UI scale),
+XARM_APP_ESTOP_PHASE=place (press STOP NOW when the run reaches that phase), XARM_APP_SETTINGS=<file>.
 """
 import time as _t0mod
 _T_IMPORT0 = _t0mod.perf_counter()
 import argparse
 import collections
 import ctypes
+import datetime
+import glob
 import math
 import os
 import re
@@ -34,52 +42,63 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import sim_demo as sd  # noqa: E402  (adds ROOT + src/* to sys.path)
 from sim import calib_cache as cc  # noqa: E402
 from sim import commands as cmd_mod  # noqa: E402
+from sim import health as health_mod  # noqa: E402
 from sim import intent as intent_mod  # noqa: E402
+from sim import settings as settings_mod  # noqa: E402
 from sim import tts  # noqa: E402
+from sim import ui_build  # noqa: E402
+from sim import ui_layout as ul  # noqa: E402
+from sim import ui_scene  # noqa: E402
+from sim import ui_theme  # noqa: E402
 from sim import zones as zn  # noqa: E402
+from sim.safety import EmergencyStop  # noqa: E402
 from sim.task_runner import TaskRunner, M as TM  # noqa: E402
-from sim.voice import VoiceInput, read_wav_16k, MAX_RECORD_S  # noqa: E402
+from sim.voice import VoiceInput, read_wav_16k, model_present, MAX_RECORD_S  # noqa: E402
 
 import dearpygui.dearpygui as dpg  # noqa: E402
 import pybullet as pb  # noqa: E402
 
-# ------------------------------------------------------------------ look
-BG = (17, 19, 25)
-PANEL = (27, 30, 39)
-PANEL2 = (38, 42, 54)
-TEXT = (228, 232, 240)
-MUTED = (137, 146, 164)
-ACCENT = (64, 150, 255)
-GREEN = (74, 205, 125)
-RED = (240, 96, 96)
-AMBER = (246, 188, 70)
-CHIP = {"Calibrating": AMBER, "Ready": (70, 130, 220), "Running": ACCENT, "Done": GREEN, "Failed": RED}
-TASK_COL = {"queued": MUTED, "running": ACCENT, "done": GREEN, "failed": RED, "skipped": AMBER}
-DEFAULT_POS = {1: (0.375, 0.05), 2: (0.30, -0.03), 3: (0.45, 0.13)}        # mm-free defaults, >= 0.11 m apart
-OUTCOME_COL = {"SUCCESS": GREEN}
+# ------------------------------------------------------------------ look (tokens live in sim/ui_theme.py)
+MUTED = ui_theme.NORMAL["muted"]
+ACCENT = ui_theme.NORMAL["accent"]
+GREEN = ui_theme.NORMAL["green"]
+RED = ui_theme.NORMAL["red"]
+AMBER = ui_theme.NORMAL["amber"]
+TEXT = ui_theme.NORMAL["text"]
+TASK_COL = {k: ui_theme.NORMAL[v] for k, v in ui_theme.TASK_COL.items()}
+DEFAULT_POS = {1: (0.375, 0.05), 2: (0.30, -0.03), 3: (0.45, 0.13)}        # start spots (x, y m), >= 0.11 m apart
+PHASE_FRAC = {"perceive": 0.10, "plan": 0.20, "intercept": 0.30, "pregrasp": 0.35, "track": 0.45, "grasp": 0.55,
+              "lift": 0.65, "place": 0.80, "retreat": 0.92, "home": 0.50}
 
 try:        # crisp rendering: work in physical pixels, scale the design (made at 96 dpi) by S
     ctypes.windll.user32.SetProcessDPIAware()
     S = max(1.0, ctypes.windll.user32.GetDpiForSystem() / 96.0)
     SCR_W, SCR_H = ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1)
+    _wa = wintypes.RECT()
+    ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(_wa), 0)          # SPI_GETWORKAREA
+    WORK_H = _wa.bottom - _wa.top
 except Exception:
-    S, SCR_W, SCR_H = 1.0, 1920, 1080
+    S, SCR_W, SCR_H, WORK_H = 1.0, 1920, 1080, 1040
+if os.environ.get("XARM_APP_SCALE"):
+    S = float(os.environ["XARM_APP_SCALE"])
+FORCED_VP = tuple(int(v) for v in os.environ["XARM_APP_VIEWPORT"].lower().split("x")) if os.environ.get("XARM_APP_VIEWPORT") else None
 
 
 def sc(v):
     return int(round(v * S))
 
 
-VP_W, VP_H = sc(980), min(sc(1010), SCR_H - 70)
-PB_W, PB_H = max(700, min(1300, SCR_W - VP_W - 40)), min(SCR_H - 110, 1100)
-LEFT_W = sc(380)
-CAM_W, CAM_H = sc(400), sc(225)
+WIN = ul.plan_windows(SCR_W, SCR_H, S, work_h=WORK_H, forced=FORCED_VP)
+VP_X, VP_Y, VP_W, VP_H = WIN["vp"]
+PB_X, PB_Y, PB_W, PB_H = WIN["pb"]
+CAM_W, CAM_H = 400, 225          # camera texture size (shown scaled)
+FONT_RASTER = int(round(16 * 1.6 * max(1.0, S)))      # fonts are rasterised at this size and scaled by 16*U/FONT_RASTER
 PREV_W, PREV_H = 400, 225        # idle preview render size (aux TinyRenderer)
 PROFILE = float(os.environ.get("XARM_APP_PROFILE", "0") or 0)     # seconds of idle profiling, then exit
 PROFILE_AFTER = 4.0                                              # seconds after Ready before measuring
 PROFILE_CUBES = [int(v) for v in os.environ.get("XARM_APP_START_CUBES", "1").split(",")]    # cubes enabled at start
-DEG = "\u00b0"
-MIC_IDLE = "🎤 Hold to talk / SPACE"
+DEG = "°"
+MIC_IDLE = ui_build.MIC_IDLE
 BELT_HELP = ("CONVEYOR\n"
              "1. Start belt: the belt runs at the speed on the slider (0-6 cm/s).\n"
              "2. Feed cube: puts the chosen cube at the start of the belt; it rides along.\n"
@@ -91,89 +110,72 @@ class Cancel(Exception):
     """Raised inside the calibration worker to stop it on app exit."""
 
 
-def place_pybullet_window(x, y):
-    """Best effort: move the PyBullet GUI window (own process id, title contains 'Bullet')."""
+def _pb_hwnds():
+    u = ctypes.windll.user32
+    pid, found = os.getpid(), []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(hwnd, _):
+        p = wintypes.DWORD()
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+        if p.value == pid and u.IsWindowVisible(hwnd):
+            n = u.GetWindowTextLengthW(hwnd)
+            buf = ctypes.create_unicode_buffer(n + 1)
+            u.GetWindowTextW(hwnd, buf, n + 1)
+            if "Bullet" in buf.value or "3D View" in buf.value:
+                found.append(hwnd)
+        return True
+    u.EnumWindows(cb, 0)
+    return found
+
+
+def place_pybullet_window(x, y, w=None, h=None, z=None):
+    """Best effort: move / size / z-order the PyBullet GUI window (own process id, title contains 'Bullet').
+    z: "top" | "bottom" | None."""
     try:
         u = ctypes.windll.user32
-        pid, found = os.getpid(), []
-
-        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        def cb(hwnd, _):
-            p = wintypes.DWORD()
-            u.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
-            if p.value == pid and u.IsWindowVisible(hwnd):
-                n = u.GetWindowTextLengthW(hwnd)
-                buf = ctypes.create_unicode_buffer(n + 1)
-                u.GetWindowTextW(hwnd, buf, n + 1)
-                if "Bullet" in buf.value:
-                    found.append(hwnd)
-            return True
-        u.EnumWindows(cb, 0)
-        for h in found:
-            u.SetWindowPos(h, 0, int(x), int(y), 0, 0, 0x0001 | 0x0004)     # NOSIZE | NOZORDER
-            u.SetWindowTextW(h, "XarmAI — 3D View (Simulation)")
+        found = _pb_hwnds()
+        for hw in found:
+            flags = 0x0004 | (0x0001 if w is None else 0)                  # NOZORDER, NOSIZE
+            after = 0
+            if z is not None:
+                flags = (flags & ~0x0004) | 0x0010                          # keep z unless asked, NOACTIVATE
+                after = 0 if z == "top" else 1                              # HWND_TOP / HWND_BOTTOM
+            u.SetWindowPos(hw, after, int(x), int(y), int(w or 0), int(h or 0), flags)
+            u.SetWindowTextW(hw, "XarmAI — 3D View (Simulation)")
         return bool(found)
     except Exception:
         return False
-
-
-def make_theme():
-    with dpg.theme() as th:
-        with dpg.theme_component(dpg.mvAll):
-            col = {
-                dpg.mvThemeCol_WindowBg: BG, dpg.mvThemeCol_ChildBg: PANEL, dpg.mvThemeCol_PopupBg: PANEL2,
-                dpg.mvThemeCol_Text: TEXT, dpg.mvThemeCol_TextDisabled: (96, 104, 120),
-                dpg.mvThemeCol_Border: (52, 57, 72), dpg.mvThemeCol_FrameBg: PANEL2,
-                dpg.mvThemeCol_FrameBgHovered: (50, 56, 72), dpg.mvThemeCol_FrameBgActive: (58, 66, 86),
-                dpg.mvThemeCol_Button: (48, 54, 70), dpg.mvThemeCol_ButtonHovered: (62, 70, 92),
-                dpg.mvThemeCol_ButtonActive: (74, 84, 110), dpg.mvThemeCol_SliderGrab: ACCENT,
-                dpg.mvThemeCol_SliderGrabActive: (120, 185, 255), dpg.mvThemeCol_Header: PANEL2,
-                dpg.mvThemeCol_HeaderHovered: (50, 56, 72), dpg.mvThemeCol_TableHeaderBg: PANEL2,
-                dpg.mvThemeCol_TableBorderLight: (44, 49, 62), dpg.mvThemeCol_TableBorderStrong: (52, 57, 72),
-                dpg.mvThemeCol_TableRowBgAlt: (31, 35, 45), dpg.mvThemeCol_PlotHistogram: ACCENT,
-                dpg.mvThemeCol_ScrollbarBg: PANEL, dpg.mvThemeCol_ScrollbarGrab: (70, 76, 96),
-                dpg.mvThemeCol_Separator: (52, 57, 72),
-            }
-            for k, v in col.items():
-                dpg.add_theme_color(k, v, category=dpg.mvThemeCat_Core)
-            for k, v in {dpg.mvStyleVar_FrameRounding: sc(7), dpg.mvStyleVar_ChildRounding: sc(10),
-                         dpg.mvStyleVar_GrabRounding: sc(7), dpg.mvStyleVar_ScrollbarRounding: sc(8),
-                         dpg.mvStyleVar_GrabMinSize: sc(16), dpg.mvStyleVar_ChildBorderSize: 1,
-                         dpg.mvStyleVar_ScrollbarSize: sc(10),
-                         dpg.mvStyleVar_FrameBorderSize: 0}.items():
-                dpg.add_theme_style(k, v, category=dpg.mvThemeCat_Core)
-            for k, v in {dpg.mvStyleVar_WindowPadding: (14, 10), dpg.mvStyleVar_FramePadding: (9, 4),
-                         dpg.mvStyleVar_ItemSpacing: (9, 6), dpg.mvStyleVar_CellPadding: (8, 4)}.items():
-                dpg.add_theme_style(k, sc(v[0]), sc(v[1]), category=dpg.mvThemeCat_Core)
-        with dpg.theme_component(dpg.mvPlot):
-            dpg.add_theme_color(dpg.mvPlotCol_PlotBg, (21, 24, 31), category=dpg.mvThemeCat_Plots)
-            dpg.add_theme_color(dpg.mvPlotCol_FrameBg, PANEL, category=dpg.mvThemeCat_Plots)
-            dpg.add_theme_color(dpg.mvPlotCol_PlotBorder, (52, 57, 72), category=dpg.mvThemeCat_Plots)
-            dpg.add_theme_color(dpg.mvPlotCol_LegendBg, (27, 30, 39, 200), category=dpg.mvThemeCat_Plots)
-            dpg.add_theme_style(dpg.mvPlotStyleVar_PlotPadding, sc(8), sc(6), category=dpg.mvThemeCat_Plots)
-    return th
-
-
-def button_theme(base, hover, active, text=(255, 255, 255), rounding=8):
-    rounding = sc(rounding)
-    with dpg.theme() as th:
-        with dpg.theme_component(dpg.mvButton):
-            dpg.add_theme_color(dpg.mvThemeCol_Button, base, category=dpg.mvThemeCat_Core)
-            dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, hover, category=dpg.mvThemeCat_Core)
-            dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, active, category=dpg.mvThemeCat_Core)
-            dpg.add_theme_color(dpg.mvThemeCol_Text, text, category=dpg.mvThemeCat_Core)
-            dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, rounding, category=dpg.mvThemeCat_Core)
-    return th
 
 
 def f1(v, fmt="%.1f"):
     return "-" if v in ("", None) else fmt % v
 
 
+
 class App:
     def __init__(self, test=False):
         self.t_start = time.perf_counter()
         self.test = test
+        self.dpg, self.S = dpg, S
+        self.settings_path = os.environ.get("XARM_APP_SETTINGS") or (None if test else settings_mod.PATH)
+        self.cfg = settings_mod.load(self.settings_path) if self.settings_path else settings_mod.clean({})
+        self.f = self.cfg["text_scale"]                    # text size factor (A- / A+)
+        self.U = ul.ui_scale(VP_W, VP_H, self.f)           # UI scale: design is 1366x768, scaled to the window (x text size)
+        self.pal = ui_theme.palette(self.cfg["high_contrast"])
+        self.roles, self.sizes = [], {}                    # palette-coloured texts / fixed widget sizes (ui_build)
+        self.L, self.map_size, self.layout_key, self.painter = None, (100, 100), None, None
+        self.details_open = self.cfg["details_open"]
+        self.BELT_HELP = BELT_HELP
+        self.abort = False                                 # STOP NOW pressed: raise EmergencyStop from the step hook
+        self.ui_req = collections.deque()                  # UI actions from callback threads, drained in pump()
+        self.run_i = self.run_n = 0
+        self.last_msg = None                               # (text, colour) summary of the last command / stop
+        self.health_q, self.health_ext = collections.deque(), {}
+        self.health_msg, self.health_recheck_at, self.health_ok_since, self.health_touched, self.t_health = "", 0.0, None, False, 0.0
+        self.report_msg, self.report_busy, self.report_path = "", False, None
+        self.session_stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.t_scene, self.t_key, self._estop_done, self.pb_front = 0.0, {}, False, False
         self.shots = os.environ.get("XARM_APP_SHOTS", os.path.join(ROOT, "results", "sim_app", "shots"))
         self.req = collections.deque()
         self.logq = collections.deque()
@@ -212,6 +214,7 @@ class App:
         self.cam_ms = 0.0
         self.cam_dirty = True
         self.shot0 = False
+        self._shot_start = False
         self.test_t = 0.0
         self.test_mid = False
         self.test_result = None
@@ -223,19 +226,24 @@ class App:
         self.args = a
         self.P = sd.Pipeline(a)
         self.w = self.P.world
+        self.w.speed = self.cfg["playback_speed"]
         self.R = TaskRunner(self.P)
         self.names = self.R.names
         self.sel = 1
         self.cmd_stop = False
         self.task_rows = []                                 # [(text, state, err)] of the running / last command
-        self.cs = {n: {"on": n in PROFILE_CUBES, "x": 1000 * DEFAULT_POS[n][0], "y": 1000 * DEFAULT_POS[n][1], "yaw": 0.0}
+        sl = self.cfg.get("start_layout") or {}
+        self.start_mm = {n: tuple(sl.get(str(n), (1000 * DEFAULT_POS[n][0], 1000 * DEFAULT_POS[n][1], 0.0))) for n in self.names}
+        self.cs = {n: {"on": n in PROFILE_CUBES, "x": self.start_mm[n][0], "y": self.start_mm[n][1], "yaw": self.start_mm[n][2]}
                    for n in self.names}
+        self.sync_start_pos()
         self.P.on_frame = self.on_frame
         self.w.on_step = self.on_step
         self.zones = self.w.add_zone_overlays()
         self.belt = self.w.add_conveyor()                   # conveyor (visible world; the hidden camera world gets a copy on sync)
         if self.belt is not None:
             self.zones += self.belt.add_window_overlay()
+            self.belt.set_speed(self.cfg["belt"]["speed_cm_s"] / 100.0)
         self.t_belt, self.belt_acc, self.track_steps, self.test_track = time.perf_counter(), 0.0, 0, False
         self.pump_hook_ik()
         self.chash = self.P.calib_hash()
@@ -247,6 +255,7 @@ class App:
         if os.environ.get("XARM_APP_TEST"):
             tts.enabled = False                             # silent test runs
         self.start_brain_check()
+        self.start_health_check()
         self.applied = {}
         self.sync_cube_widgets()
         for n, c in self.cs.items():
@@ -254,7 +263,7 @@ class App:
                 self.R.put_cube(n, c["x"] / 1000, c["y"] / 1000, math.radians(c["yaw"]))
                 self.applied[n] = self.state_tuple(n)
         self.w.set_arm(sd.S["park_q"])
-        place_pybullet_window(0, 0)
+        place_pybullet_window(PB_X, PB_Y, PB_W, PB_H, z="bottom" if WIN["mode"] == "behind" else None)
         d = cc.load(self.chash)
         if d is not None:
             self.install_calib(d, "cache")
@@ -294,11 +303,15 @@ class App:
         self.t_pump = now
         if not dpg.is_dearpygui_running() or not self.w.is_connected():
             raise sd.UserStop("window closed")
+        self.drain_ui()
         self.update_live(now)
         self.update_voice_ui()
+        self.update_ui(now)
         self.flush_log()
         t1 = time.perf_counter()
         dpg.render_dearpygui_frame()
+        if self.abort and self.busy:
+            raise EmergencyStop()
         self.t_render += time.perf_counter() - t1
         self.t_live_cost += t1 - now
         self.prof["live+log"] += t1 - now
@@ -309,9 +322,28 @@ class App:
             self._fps_n, self._fps_t = 0, now
             dpg.set_value("t_fps", "UI %.0f fps" % self.fps)
 
+    def update_ui(self, now):
+        """Banner, chips, scene map, what-is-where, startup check, layout (each part throttled / cached)."""
+        self.update_banner()
+        self.update_chips()
+        self.update_scene(now)
+        self.update_health(now)
+        self._val("t_report", self.report_msg)
+        vw, vh = dpg.get_viewport_client_width(), dpg.get_viewport_client_height()
+        if (vw, vh, self.f, self.details_open) != self.layout_key:
+            self.relayout(vw, vh)
+
     def on_step(self):
+        if self.abort and self.busy:
+            raise EmergencyStop()
         self.step_n += 1
         self.pump()
+        ep = os.environ.get("XARM_APP_ESTOP_PHASE")          # test hook: press STOP NOW at this phase
+        if self.test and ep and not self._estop_done and self.busy and self.P.phase == ep and self.step_n > 30:
+            self._estop_done = True
+            self.take_shots("02_before_stop")
+            self.tee("[test] pressing STOP NOW in phase %s" % ep)
+            self.on_estop()
         close = os.environ.get("XARM_APP_TEST_CLOSE")        # test hook: simulate closing a window mid-run
         if close and self.busy and self.P.phase == "place":
             if close == "dpg":
@@ -362,10 +394,10 @@ class App:
             if os.path.exists(path):
                 try:
                     with dpg.font_registry():
-                        with dpg.font(path, sc(16)) as f:
+                        with dpg.font(path, FONT_RASTER) as f:             # rasterised large, scaled down: crisp at any U
                             dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
                             dpg.add_font_range(0x2010, 0x2030)
-                        big = dpg.add_font(path, sc(24))
+                        big = dpg.add_font(path, round(FONT_RASTER * 22 / 16))
                     dpg.bind_font(f)
                     font_ok = True
                     break
@@ -376,25 +408,34 @@ class App:
         try:
             if os.path.exists("C:/Windows/Fonts/seguiemj.ttf"):
                 with dpg.font_registry():
-                    with dpg.font("C:/Windows/Fonts/seguiemj.ttf", sc(13)) as ef:
+                    with dpg.font("C:/Windows/Fonts/seguiemj.ttf", round(FONT_RASTER * 13 / 16)) as ef:
                         dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
                         dpg.add_font_range(0x1F3A4, 0x1F3A4)
                 self.emoji_font = ef
         except Exception:
             self.emoji_font = None
-        dpg.bind_theme(make_theme())
-        th_primary = button_theme((46, 124, 246), (70, 146, 255), (34, 100, 210))
-        th_ghost = button_theme((48, 54, 70), (62, 70, 92), (74, 84, 110), rounding=8)
-        self.chip_th = {k: button_theme(c, c, c, text=(20, 22, 28), rounding=14) for k, c in CHIP.items()}
-        self.cube_th = {}
+        dpg.set_global_font_scale(16.0 * self.U / FONT_RASTER)
+        self.theme = ui_theme.make_theme(dpg, self.pal, self.scu, self.cfg["high_contrast"])
+        dpg.bind_theme(self.theme)
+        P = self.pal
+
+        def mk(base, hover, active, text=(255, 255, 255), r=8):
+            return ui_theme.button_theme(dpg, sc, base, hover, active, text, r)
+        dark = (20, 22, 28)
+        self.th = {"ghost": None,                       # ghost buttons use the global (palette) theme
+                   "primary": mk(P["primary"], P["primary_hover"], P["primary_active"]),
+                   "stop": mk((196, 38, 38), (228, 64, 64), (160, 28, 28), r=10),
+                   "chip_ok": mk(ui_theme.NORMAL["green"], ui_theme.NORMAL["green"], ui_theme.NORMAL["green"], dark, 14),
+                   "chip_warn": mk(ui_theme.NORMAL["amber"], ui_theme.NORMAL["amber"], ui_theme.NORMAL["amber"], dark, 14),
+                   "chip_bad": mk(ui_theme.NORMAL["red"], ui_theme.NORMAL["red"], ui_theme.NORMAL["red"], dark, 14),
+                   "chip_wait": mk(ui_theme.NORMAL["accent"], ui_theme.NORMAL["accent"], ui_theme.NORMAL["accent"], dark, 14),
+                   "chip_off": mk((88, 96, 112), (88, 96, 112), (88, 96, 112), (255, 255, 255), 14), "cube": {}}
         for n in self.names:        # swatch buttons: dim = not selected, full colour + white text = selected
             r_, g_, b_ = self.R.cube_set[n].rgb
             dim = (int(r_ * 0.38) + 14, int(g_ * 0.38) + 14, int(b_ * 0.38) + 14)
-            self.cube_th[n] = {False: button_theme(dim, (r_ // 2, g_ // 2, b_ // 2), (r_, g_, b_), text=(200, 205, 215), rounding=8),
-                               True: button_theme((r_, g_, b_), (min(255, r_ + 25), min(255, g_ + 25), min(255, b_ + 25)),
-                                                  (r_, g_, b_), text=(255, 255, 255), rounding=8)}
-        self.task_th = None
-
+            self.th["cube"][n] = {False: mk(dim, (r_ // 2, g_ // 2, b_ // 2), (r_, g_, b_), text=(200, 205, 215)),
+                                  True: mk((r_, g_, b_), (min(255, r_ + 25), min(255, g_ + 25), min(255, b_ + 25)),
+                                           (r_, g_, b_), text=(255, 255, 255))}
         flat = np.zeros(CAM_W * CAM_H * 4, np.float32)
         self.cam_view = flat.reshape(CAM_H, CAM_W, 4)
         self.cam_view[..., 3] = 1.0
@@ -402,224 +443,9 @@ class App:
         with dpg.texture_registry():
             dpg.add_raw_texture(CAM_W, CAM_H, flat, format=dpg.mvFormat_Float_rgba, tag="tex_cam")
         self._flat = flat
-
-        def title(text, sub=None):
-            dpg.add_text(text.upper(), color=ACCENT)
-            dpg.add_separator()
-
-        def kv(label, tag, w=118):
-            with dpg.group(horizontal=True):
-                dpg.add_text(label, color=MUTED)
-                dpg.add_text("-", tag=tag)
-
-        with dpg.window(tag="main", no_title_bar=True, no_move=True, no_resize=True, no_scrollbar=True,
-                        no_collapse=True):
-            # ---- header
-            with dpg.group(horizontal=True):
-                t = dpg.add_text("XarmAI \u2014 Pick & Place (Simulation)")
-                if self.big:
-                    dpg.bind_item_font(t, self.big)
-                dpg.add_spacer(width=sc(20))
-                dpg.add_button(label="Calibrating", tag="chip", width=sc(130), height=sc(30))
-                dpg.add_spacer(width=sc(10))
-                dpg.add_text("SIMULATION ONLY", color=AMBER, tag="t_sim")
-            with dpg.group(horizontal=True):
-                dpg.add_text("CALIBRATION", color=ACCENT)
-                dpg.add_progress_bar(tag="c_bar", width=sc(190), height=sc(16), overlay="")
-                dpg.add_text("-", tag="c_src")
-                dpg.add_text("", tag="c_rms", color=MUTED)
-                dpg.add_text("", tag="c_ext", color=MUTED)
-            dpg.add_spacer(height=sc(2))
-            with dpg.group(horizontal=True):
-                # ================= left column (scrolls: on a small / high-DPI screen the lower panels would be cut off)
-                with dpg.child_window(width=LEFT_W + sc(18), height=-1, border=False, tag="left_col"):
-                    with dpg.child_window(width=LEFT_W, height=sc(262), no_scrollbar=True):
-                        title("Cubes & layout")
-                        with dpg.group(horizontal=True):
-                            for n in self.names:
-                                with dpg.group():
-                                    bsel = dpg.add_button(label="%s (%d)" % (self.names[n].title(), n), tag="cb_%d" % n,
-                                                          width=(LEFT_W - sc(40)) // 3, height=sc(28),
-                                                          callback=self.on_select, user_data=n)
-                                    dpg.bind_item_theme(bsel, self.cube_th[n][n == self.sel])
-                                    dpg.add_checkbox(label="in scene", tag="ck_%d" % n, default_value=self.cs[n]["on"],
-                                                     callback=self.on_toggle, user_data=n)
-                        dpg.add_text("Sliders move: red cube", tag="t_sel", color=MUTED)
-                        for lab, tag, rng, dv, fmt in (
-                                ("X", "sl_x", self.bx, 0.5 * sum(self.bx), "%.0f mm"),
-                                ("Y", "sl_y", self.by, 0.5 * sum(self.by), "%.0f mm"),
-                                ("Yaw", "sl_w", (-180, 180), 0.0, "%.0f " + DEG)):
-                            with dpg.group(horizontal=True):
-                                dpg.add_text(lab, color=MUTED)
-                                dpg.add_spacer(width=sc(18 if lab == "Yaw" else 34))
-                                dpg.add_slider_float(tag=tag, min_value=rng[0], max_value=rng[1], default_value=dv,
-                                                     format=fmt, width=-1, callback=self.on_slider)
-                        with dpg.group(horizontal=True):
-                            bw = (LEFT_W - sc(44)) // 3
-                            for lab, tag, r in (("Random pose", "b_rand", "random"), ("Centre", "b_centre", "centre"),
-                                                ("Random layout", "b_layout", "layout")):
-                                bb = dpg.add_button(label=lab, width=bw, height=sc(32), tag=tag,
-                                                    callback=lambda s_, a_, u: self.req.append(u), user_data=r)
-                                dpg.bind_item_theme(bb, th_ghost)
-                    with dpg.child_window(width=LEFT_W, height=sc(372), no_scrollbar=True):
-                        title("Commands")
-                        dpg.add_input_text(tag="cmd_in", hint="place the green cube in zone 1 and stack red on green",
-                                           width=-1, on_enter=True, callback=self.on_cmd_enter)
-                        with dpg.group(horizontal=True):
-                            br = dpg.add_button(label="Run", tag="b_run", width=sc(70), height=sc(30),
-                                                callback=lambda: self.submit_command(dpg.get_value("cmd_in"), "text"))
-                            dpg.bind_item_theme(br, th_primary)
-                            bs = dpg.add_button(label="Stop after current task", tag="b_stop", width=-1, height=sc(30),
-                                                callback=self.on_stop, enabled=False)
-                            dpg.bind_item_theme(bs, th_ghost)
-                        # voice: hold the button (or SPACE) to talk; release -> faster-whisper -> self.submit_command(.., "voice")
-                        with dpg.group(horizontal=True):
-                            bm = dpg.add_button(label=MIC_IDLE, tag="b_mic", width=sc(196), height=sc(28), enabled=False)
-                            dpg.bind_item_theme(bm, th_ghost)
-                            if self.emoji_font:
-                                dpg.bind_item_font(bm, self.emoji_font)
-                            with dpg.tooltip("b_mic"):
-                                dpg.add_text("Voice: loading...", tag="mic_tip")
-                            dpg.add_checkbox(label="Speak replies", tag="ck_speak", default_value=tts.available(),
-                                             callback=lambda s_, a_: setattr(tts, "enabled", bool(a_)))
-                        dpg.add_progress_bar(tag="v_level", width=-1, height=sc(20), default_value=0.0, overlay="Voice: loading...")
-                        dpg.add_text("", tag="v_heard", wrap=LEFT_W - sc(30), color=(190, 198, 214), show=False)
-                        dpg.add_text("Brain: checking ...", tag="brain_line", color=MUTED, wrap=LEFT_W - sc(30))
-                        dpg.add_text("Thinking ...", tag="cmd_think", color=AMBER, show=False)
-                        with dpg.group(tag="confirm_box", show=False):
-                            dpg.add_text("", tag="confirm_q", wrap=LEFT_W - sc(30), color=AMBER)
-                            with dpg.group(horizontal=True):
-                                by_ = dpg.add_button(label="Yes, do it", tag="b_yes", width=(LEFT_W - sc(38)) // 2, height=sc(30),
-                                                     callback=lambda: self.submit_command("yes", "text"))
-                                dpg.bind_item_theme(by_, th_primary)
-                                bn_ = dpg.add_button(label="No", tag="b_no", width=-1, height=sc(30),
-                                                     callback=lambda: self.submit_command("no", "text"))
-                                dpg.bind_item_theme(bn_, th_ghost)
-                        dpg.add_text("", tag="cmd_echo", wrap=LEFT_W - sc(30), color=(190, 198, 214))
-                        dpg.add_text("", tag="cmd_err", color=RED, wrap=LEFT_W - sc(30), show=False)
-                        with dpg.child_window(width=-1, height=-1, border=False):
-                            with dpg.table(tag="t_task", header_row=True, row_background=True, borders_innerH=True,
-                                           policy=dpg.mvTable_SizingStretchProp, scrollY=True, height=-1):
-                                for c_, wd in (("#", 0.3), ("Task", 3.4), ("Status", 1.1), ("Err mm", 0.9)):
-                                    dpg.add_table_column(label=c_, init_width_or_weight=wd)
-                    with dpg.child_window(width=LEFT_W, height=sc(158), no_scrollbar=True):
-                        title("Actions")
-                        with dpg.group(horizontal=True):
-                            pb_ = dpg.add_button(label="Pick & Place", width=(LEFT_W - sc(38)) * 2 // 3, height=sc(40),
-                                                 tag="b_pick", callback=lambda: self.req.append("pick"))
-                            dpg.bind_item_theme(pb_, th_primary)
-                            if self.big:
-                                dpg.bind_item_font(pb_, self.big)
-                            dpg.add_text("to zone")
-                            dpg.add_combo(("1", "2", "3"), default_value="1", tag="cb_zone", width=-1)
-                        with dpg.group(horizontal=True):
-                            for lab, tag, r in (("Home", "b_home", "home"), ("Recalibrate", "b_recal", "recal")):
-                                bb = dpg.add_button(label=lab, width=(LEFT_W - sc(38)) // 2 if r == "home" else -1,
-                                                    height=sc(30), tag=tag, callback=lambda s, a, u: self.req.append(u),
-                                                    user_data=r)
-                                dpg.bind_item_theme(bb, th_ghost)
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Speed", color=MUTED)
-                            dpg.add_slider_float(tag="sl_speed", min_value=0.25, max_value=4.0, default_value=1.0,
-                                                 format="%.2fx", width=-1, callback=self.on_speed)
-                    with dpg.child_window(width=LEFT_W, height=sc(214), no_scrollbar=True):
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("CONVEYOR", color=ACCENT)
-                            dpg.add_spacer(width=sc(8))
-                            dpg.add_text("stopped", tag="belt_state", color=MUTED)
-                            dpg.add_spacer(width=sc(8))
-                            dpg.add_text("(?) how it works", color=AMBER, tag="belt_help")
-                            with dpg.tooltip("belt_help"):
-                                dpg.add_text(BELT_HELP, wrap=sc(340))
-                        dpg.add_separator()
-                        dpg.add_text("Start belt, set the speed, Feed puts the chosen cube on the belt start. Tick 'Pick from "
-                                     "belt' to catch it into a zone. Or say: put the red cube on the belt and catch it into zone 2.",
-                                     wrap=LEFT_W - sc(30), color=MUTED)
-                        with dpg.group(horizontal=True):
-                            bb = dpg.add_button(label="Start belt", tag="b_belt", width=sc(104), height=sc(28),
-                                                callback=self.on_belt_toggle)
-                            dpg.bind_item_theme(bb, th_primary)
-                            dpg.add_slider_float(tag="sl_belt", min_value=0.0, max_value=6.0, format="%.1f cm/s", width=-1,
-                                                 default_value=100 * (self.belt.speed if self.belt else 0.03),
-                                                 callback=self.on_belt_speed)
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Feed", color=MUTED)
-                            dpg.add_combo(tuple(self.names[n] for n in self.names), default_value=self.names[1], tag="cb_feed",
-                                          width=sc(86))
-                            bf = dpg.add_button(label="Feed cube", tag="b_feed", width=-1, height=sc(28), callback=self.on_feed)
-                            dpg.bind_item_theme(bf, th_ghost)
-                        with dpg.group(horizontal=True):
-                            dpg.add_checkbox(label="Pick from belt to zone", tag="ck_beltpick", default_value=False)
-                            dpg.add_combo(("1", "2", "3"), default_value="1", tag="cb_beltzone", width=-1)
-                # ================= right column
-                with dpg.group():
-                    with dpg.child_window(width=-1, height=CAM_H + sc(56), no_scrollbar=True):
-                        title("Camera - C270 (simulated)")
-                        dpg.add_image("tex_cam", width=CAM_W, height=CAM_H)
-                    with dpg.child_window(width=-1, height=sc(176), no_scrollbar=True):
-                        title("Last run")
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("-", tag="r_outcome", color=MUTED)
-                            if self.big:
-                                dpg.bind_item_font("r_outcome", self.big)
-                            dpg.add_spacer(width=sc(14))
-                            dpg.add_text("", tag="r_grasp", color=MUTED)
-                        with dpg.group(horizontal=True):
-                            with dpg.group():
-                                kv("True pose:", "r_true")
-                                kv("Estimated:", "r_est")
-                            dpg.add_spacer(width=sc(18))
-                            with dpg.group():
-                                kv("Pose error:", "r_err")
-                                kv("Place error:", "r_place")
-                        dpg.add_text("", tag="belt_info", wrap=sc(540), color=(190, 198, 214))
-                    with dpg.child_window(width=-1, height=sc(262), no_scrollbar=True):
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("KINEMATICS", color=ACCENT)
-                            dpg.add_spacer(width=sc(10))
-                            dpg.add_text("Phase:", color=MUTED)
-                            dpg.add_text("idle", tag="k_phase")
-                        dpg.add_separator()
-                        with dpg.group(horizontal=True):
-                            with dpg.table(tag="t_kin", header_row=True, row_background=True, width=sc(300),
-                                           borders_innerH=True, policy=dpg.mvTable_SizingStretchProp):
-                                for c_ in ("Joint", "Angle", "deg/s", "Limits"):
-                                    dpg.add_table_column(label=c_)
-                                for i in range(5):
-                                    with dpg.table_row():
-                                        dpg.add_text("J%d" % (i + 1), color=MUTED)
-                                        dpg.add_text("-", tag="k_a%d" % i)
-                                        dpg.add_text("-", tag="k_v%d" % i)
-                                        lo, hi = np.degrees(self.w.arm_lo[i]), np.degrees(self.w.arm_hi[i])
-                                        dpg.add_text("%.0f..%.0f" % (lo, hi), color=MUTED)
-                            with dpg.group():
-                                for lab, tag in (("TCP x", "k_x"), ("TCP y", "k_y"), ("TCP z", "k_z"),
-                                                 ("Roll", "k_r"), ("Pitch", "k_p"), ("Yaw", "k_yaw"),
-                                                 ("Gripper", "k_g")):
-                                    with dpg.group(horizontal=True):
-                                        dpg.add_text(lab, color=MUTED)
-                                        dpg.add_text("-", tag=tag)
-                        with dpg.plot(height=-1, width=-1, no_menus=True, no_box_select=True, no_mouse_pos=True):
-                            dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast, outside=True)
-                            dpg.add_plot_axis(dpg.mvXAxis, label="s", tag="ax_x")
-                            dpg.add_plot_axis(dpg.mvYAxis, label="deg", tag="ax_y")
-                            for i, col in enumerate(((255, 110, 110), (255, 180, 80), (120, 220, 120),
-                                                     (90, 170, 255), (190, 130, 255))):
-                                s = dpg.add_line_series([], [], label="J%d" % (i + 1), parent="ax_y",
-                                                        tag="ser%d" % i)
-                                with dpg.theme() as lt:
-                                    with dpg.theme_component(dpg.mvLineSeries):
-                                        dpg.add_theme_color(dpg.mvPlotCol_Line, col, category=dpg.mvThemeCat_Plots)
-                                        dpg.add_theme_style(dpg.mvPlotStyleVar_LineWeight, 2.0 * S,
-                                                            category=dpg.mvThemeCat_Plots)
-                                dpg.bind_item_theme(s, lt)
-                            dpg.set_axis_limits("ax_x", -10, 0)
-                    with dpg.child_window(width=-1, height=-1, tag="log_win"):
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("LOG", color=ACCENT)
-                            dpg.add_spacer(width=sc(10))
-                            dpg.add_text("", tag="t_fps", color=MUTED)
-                        dpg.add_separator()
+        ui_build.build_all(self)
+        for tag in ("cb_feed", "ck_beltpick", "cb_beltzone"):
+            dpg.configure_item(tag, callback=self.on_belt_opts)
         with dpg.item_handler_registry(tag="mic_handlers"):
             dpg.add_item_activated_handler(callback=lambda: self.mic_press("button"))
             dpg.add_item_deactivated_handler(callback=lambda: self.mic_release("button"))
@@ -627,16 +453,454 @@ class App:
         with dpg.handler_registry():
             dpg.add_key_down_handler(dpg.mvKey_Spacebar, callback=lambda: self.mic_press("key"))
             dpg.add_key_release_handler(dpg.mvKey_Spacebar, callback=lambda: self.mic_release("key"))
-        dpg.create_viewport(title="XarmAI - Pick & Place (Simulation)", width=VP_W, height=VP_H,
-                            x_pos=PB_W + 24, y_pos=0, vsync=False)
+            for key, name in ((dpg.mvKey_Escape, "esc"), (dpg.mvKey_Return, "enter"), (dpg.mvKey_Y, "y"), (dpg.mvKey_N, "n"),
+                              (dpg.mvKey_R, "r"), (dpg.mvKey_Slash, "slash"), (dpg.mvKey_F1, "help")):
+                dpg.add_key_press_handler(key, callback=self.on_key, user_data=name)
+        vw, vh = (self.cfg["viewport"] if (self.cfg["viewport"] and not FORCED_VP and self.cfg["viewport"][0] <= SCR_W
+                                           and self.cfg["viewport"][1] <= SCR_H) else (VP_W, VP_H))
+        dpg.create_viewport(title="XarmAI - Pick & Place (Simulation)", width=vw, height=vh, x_pos=VP_X, y_pos=VP_Y,
+                            vsync=False, min_width=sc(1000), min_height=sc(600))
         dpg.setup_dearpygui()
         dpg.show_viewport()
         dpg.set_primary_window("main", True)
+        self.painter = ui_scene.ScenePainter(dpg, "dl_map", self.P.ws, self.belt.cfg if self.belt else None, self.R.zones,
+                                             self.P.edge, self.names)
+        self.relayout(dpg.get_viewport_client_width(), dpg.get_viewport_client_height())
+        dpg.configure_item("health_win", show=True)
+
+    def scu(self, v):
+        """Logical px -> physical px at the current UI scale (theme paddings / roundings)."""
+        return int(round(v * self.U))
+
+    def rebuild_theme(self):
+        old = self.theme
+        self.theme = ui_theme.make_theme(dpg, self.pal, self.scu, self.cfg["high_contrast"])
+        dpg.bind_theme(self.theme)
+        dpg.delete_item(old)
+
+    def relayout(self, vw, vh):
+        if vw < 600 or vh < 400:                          # minimised
+            return
+        U = ul.ui_scale(vw, vh, self.f)
+        if abs(U - self.U) > 1e-3:
+            self.U = U
+            dpg.set_global_font_scale(16.0 * U / FONT_RASTER)
+            self.rebuild_theme()
+        ui_build.apply_layout(self, vw, vh)
+        self.painter.rebuild(self.map_size[0], self.map_size[1], self.pal)
+        self._ui_cache = {k: v for k, v in self._ui_cache.items() if k[0] != "p"}
+        dpg.configure_item("b_details", label="Hide details" if self.details_open else "Show details")
+
+
+    # ------------------------------------------------------------ settings / start layout
+    def save_cfg(self):
+        if self.settings_path:
+            settings_mod.save(self.cfg, self.settings_path)
+
+    def sync_start_pos(self):
+        self.R.start_pos = {n: (x / 1000.0, y / 1000.0, math.radians(yaw)) for n, (x, y, yaw) in self.start_mm.items()}
+
+    def on_save_start(self):
+        for n in self.names:
+            c = self.cs[n]
+            if c["on"]:
+                self.start_mm[n] = (c["x"], c["y"], c["yaw"])
+        self.sync_start_pos()
+        self.cfg["start_layout"] = {str(n): list(v) for n, v in self.start_mm.items()}
+        self.save_cfg()
+        self.last_msg = ("Start layout saved. Reset all cubes returns here.", GREEN)
+        self.tee("[layout] start layout saved")
+
+    def queue_reset(self, numbers=None):
+        """Reset all cubes (or just `numbers`) to their start spots through the normal task queue."""
+        tasks = ([cmd_mod.Task("reset", n, text="Reset button") for n in numbers] if numbers
+                 else [cmd_mod.Task("reset", text="Reset button")])
+        self.show_parse(cmd_mod.ParseResult(tasks=tasks, echo="; ".join("%d) %s" % (i + 1, t.describe(self.names))
+                                                                        for i, t in enumerate(tasks))))
+        self.queue_tasks(tasks, "Reset button", "button")
+
+    def cube_back_to_start(self, n):
+        """One cube back to its start spot (used by the click menu in a later phase)."""
+        self.queue_reset([n])
+
+    # ------------------------------------------------------------ UI callbacks (may run on the dpg callback thread: only flags / queues)
+    def on_estop(self):
+        busy = self.busy
+        self.abort = True
+        self.req.clear()
+        if not busy:
+            self.ui_req.append(("stopnow",))
+
+    def on_scale(self, sender, app_data, user_data):
+        self.ui_req.append(("scale", int(user_data)))
+
+    def on_contrast(self):
+        self.ui_req.append(("contrast",))
+
+    def on_details(self):
+        self.ui_req.append(("details",))
+
+    def on_help(self):
+        self.ui_req.append(("help",))
+
+    def on_3d(self):
+        self.ui_req.append(("3d",))
+
+    def on_chip(self):
+        self.ui_req.append(("health",))
+
+    def on_speak(self, sender, app_data):
+        tts.enabled = bool(app_data)
+        self.cfg["voice"]["speak_replies"] = bool(app_data)
+        self.save_cfg()
+
+    def on_example(self, sender, app_data, user_data):
+        dpg.set_value("cmd_in", user_data)
+        dpg.focus_item("cmd_in")
+
+    def on_reset_all(self):
+        self.req.append("reset")
+
+    def on_belt_opts(self):
+        inv = {v: k for k, v in self.names.items()}
+        self.cfg["belt"].update(feed_cube=inv.get(dpg.get_value("cb_feed"), 1), auto_catch=bool(dpg.get_value("ck_beltpick")),
+                                catch_zone=int(dpg.get_value("cb_beltzone")))
+        self.save_cfg()
+
+    def typing(self):
+        return dpg.is_item_focused("cmd_in") or dpg.is_item_active("cmd_in")
+
+    def on_key(self, sender, app_data, user_data):
+        now = time.perf_counter()
+        if now - self.t_key.get(user_data, 0.0) < 0.35:           # debounce held keys
+            return
+        self.t_key[user_data] = now
+        k = user_data
+        if k == "esc":
+            self.on_estop()
+        elif k in ("slash", "help"):
+            shift = dpg.is_key_down(dpg.mvKey_LShift) or (hasattr(dpg, "mvKey_RShift") and dpg.is_key_down(dpg.mvKey_RShift))
+            if k == "help" or (shift and not self.typing()):
+                self.ui_req.append(("help",))
+        elif self.typing():
+            return
+        elif k == "enter":
+            self.req.append(("run_text",))
+        elif k in ("y", "n") and self.pending is not None:
+            self.req.append(("confirm", "yes" if k == "y" else "no"))
+        elif k == "r":
+            self.req.append("reset")
+
+    def drain_ui(self):
+        while self.ui_req:
+            r = self.ui_req.popleft()
+            if r[0] == "scale":
+                new = settings_mod.step_text_scale(self.f, r[1])
+                if new != self.f:
+                    self.f = new
+                    self.cfg["text_scale"] = new
+                    self.save_cfg()
+                    self.layout_key = None
+            elif r[0] == "contrast":
+                self.cfg["high_contrast"] = not self.cfg["high_contrast"]
+                self.pal = ui_theme.palette(self.cfg["high_contrast"])
+                self.rebuild_theme()
+                for item, role in self.roles:
+                    dpg.configure_item(item, color=self.pal[role])
+                self.save_cfg()
+                self.layout_key = None
+            elif r[0] == "details":
+                self.details_open = not self.details_open
+                self.cfg["details_open"] = self.details_open
+                self.save_cfg()
+                self.layout_key = None
+            elif r[0] == "help":
+                dpg.configure_item("help_win", show=True)
+            elif r[0] == "health":
+                dpg.configure_item("health_win", show=True)
+            elif r[0] == "3d":
+                self.pb_front = not self.pb_front
+                place_pybullet_window(PB_X, PB_Y, None, None, z="top" if self.pb_front else "bottom")
+            elif r[0] == "stopnow":
+                if not self.busy:
+                    self.stop_now_idle()
+
+    # ------------------------------------------------------------ STOP NOW
+    def stop_now_idle(self):
+        """STOP NOW while nothing is running: clear the queue / confirm card / listening, stop the belt."""
+        self.abort = False
+        self.req.clear()
+        self.clear_pending()
+        if self.voice_state == "listening":
+            self.voice.stop_recording()
+            self.voice_state = "idle"
+        self.cmd_stop = False
+        if self.belt is not None and self.belt.running:
+            self.belt.running = False
+            self.tee("[belt] stopped by STOP NOW")
+        if self.calibrated():
+            self.set_status("Ready")
+        self.last_msg = ("Stopped. Queue cleared. Ready.", AMBER)
+        self.tee("[stop] STOP NOW (idle): queue cleared")
+
+    def after_estop(self):
+        """Caught EmergencyStop: the arm stays where it is, the queue is cleared, the app is Ready again."""
+        self.abort = False
+        self.req.clear()
+        self.ui_req = collections.deque(r for r in self.ui_req if r[0] != "stopnow")
+        self.clear_pending()
+        self.cmd_stop = False
+        w = self.w
+        w.qd = np.zeros(5)
+        try:
+            w.detach_cube()                                  # a cube in the gripper is dropped (physics settles it)
+            if self.belt is not None:
+                self.belt.running = False
+            w.advance_fast(240)
+        except pb.error:
+            raise
+        except Exception as e:                               # noqa: BLE001
+            self.tee("[stop] cleanup: %s" % e)
+        self.P.phase = "idle"
+        self.P.task_meta = None
+        dpg.set_value("k_phase", "idle")
+        for r in self.task_rows:
+            if r[1] in ("queued", "running"):
+                r[1] = "stopped"
+        self.refresh_tasks()
+        self.after_motion()
+        self.set_busy(False)
+        self.set_status("Ready")
+        self.last_msg = ("STOPPED. Arm halted, queue cleared. Ready.", AMBER)
+        self.tee("[stop] STOP NOW: motion aborted, queue cleared")
+        self.test_result = "STOPPED"
+
+    # ------------------------------------------------------------ banner / chips / scene
+    def banner_state(self):
+        """-> (text, colour, progress 0..1, bar overlay)."""
+        c, v = self.calib, self.voice
+        if self.busy:
+            i, n = max(1, self.run_i), max(1, self.run_n)
+            row = self.task_rows[i - 1][0] if 1 <= i <= len(self.task_rows) else "working"
+            frac = min(1.0, ((i - 1) + PHASE_FRAC.get(self.P.phase, 0.0)) / n)
+            return "Running: " + row, ACCENT, frac, "step %d/%d  -  %s  -  %d%%" % (i, n, self.P.phase, round(100 * frac))
+        if c["state"] == "running":
+            return ("Calibrating the camera ...", AMBER, min(1.0, c["done"] / max(1, c["total"])),
+                    "%s  %d/%d" % (c["stage"], c["done"], c["total"]))
+        if self.voice_state == "listening":
+            return "Listening ...  release to send", AMBER, float(v.level), "%.1f / %.0f s" % (v.rec_seconds(), MAX_RECORD_S)
+        if self.voice_state == "transcribing":
+            return "Understanding your voice ...", ACCENT, 0.0, ""
+        if self.thinking > 0:
+            return "Understanding your command ...", ACCENT, 0.0, ""
+        if self.pending is not None:
+            return ("Please answer: " + self.pending[0].question.replace("Did you mean: ", "") + "   (Y / N)", AMBER, 0.0,
+                    "waiting for you")
+        if self.last_msg is not None:
+            return self.last_msg[0], self.last_msg[1], (1.0 if self.last_msg[1] == GREEN else 0.0), ""
+        if not self.calibrated():
+            return ("Camera calibration failed - see Details" if c["state"] in ("failed", "error") else "Not calibrated yet"), RED, 0.0, ""
+        return "Ready - type or say a command (hold SPACE to talk)", GREEN, 0.0, "ready"
+
+    def update_banner(self):
+        txt, col, frac, ov = self.banner_state()
+        self._val("b_text", txt)
+        self._cfg("b_text", color=self.tok(col))
+        self._val("b_bar", float(frac))
+        self._cfg("b_bar", overlay=ov)
+
+    def tok(self, rgb):
+        """A normal-palette colour constant -> the same token in the active palette (high contrast aware)."""
+        for k, v in ui_theme.NORMAL.items():
+            if v == rgb:
+                return self.pal[k]
+        return rgb
+
+    def _theme(self, tag, name):
+        k = ("t", tag)
+        if self._ui_cache.get(k) != name:
+            self._ui_cache[k] = name
+            dpg.bind_item_theme(tag, self.th[name])
+
+    def update_chips(self):
+        c, v = self.calib, self.voice
+        if self.calibrated():
+            cal = ("Calibrated", "ok")
+        elif c["state"] == "running":
+            cal = ("Calibrating %d/%d" % (c["done"], c["total"]), "wait")
+        elif c["state"] in ("failed", "error"):
+            cal = ("Calibration failed", "bad")
+        else:
+            cal = ("Not calibrated", "warn")
+        if not v.mic_ok:
+            voice = ("No microphone", "bad")
+        elif v.status == "error":
+            voice = ("Voice failed", "bad")
+        elif v.ready:
+            voice = ("Voice ready (%s)" % (v.device.split()[0] if v.device else "?"), "ok")
+        else:
+            voice = ("Voice loading ...", "wait")
+        txt, col = self.brain
+        brain = ("Brain: checking ...", "wait") if not txt else (
+            ("Brain: Ollama", "ok") if col == GREEN else ("Brain: rules only", "warn"))
+        b = self.belt
+        belt = (("Belt: none", "off") if b is None else
+                (("Belt: %.1f cm/s  ON" % (100 * b.speed), "ok") if b.running else ("Belt: OFF", "off")))
+        for tag, (label, lvl) in (("chip_cal", cal), ("chip_voice", voice), ("chip_brain", brain), ("chip_belt", belt)):
+            self._cfg(tag, label=label)
+            self._theme(tag, "chip_" + lvl)
+
+    def update_scene(self, now):
+        if now - self.t_scene < 0.1 or getattr(self, "painter", None) is None:
+            return
+        self.t_scene = now
+        w = self.w
+        poses = {}
+        try:
+            for n in list(w.cubes):
+                T = w.cube_pose_true(n)
+                poses[n] = (float(T[0, 3]), float(T[1, 3]), float(T[2, 3]), float(sd.cube_yaw(T)))
+            tcp = w.tcp_T()[:3, 3]
+        except pb.error:
+            return
+        att = None
+        if w.cube_attached is not None:
+            att = next((n for n, body in w.cubes.items() if body == w.cube), None)
+        self.painter.paint_dynamic([(n, p[0], p[1], p[3], p[2], self.R.cube_set[n].rgb, n == att) for n, p in poses.items()],
+                                   (float(tcp[0]), float(tcp[1]), float(tcp[2])))
+        bcfg = self.belt.cfg if self.belt is not None else None
+        on_belt = []
+        for n in self.names:
+            if n not in poses:
+                self._val("i_where_%d" % n, "not in the scene")
+                continue
+            x, y, z = poses[n][0], poses[n][1], poses[n][2]
+            others = [(k, p[0], p[1], p[2]) for k, p in poses.items() if k != n]
+            wh = ui_scene.where(x, y, z, self.P.edge, self.P.table_z, self.P.ws, bcfg, others, n == att, self.names)
+            self._val("i_where_%d" % n, "%s   (x %.0f, y %.0f mm)" % (wh, 1000 * x, 1000 * y))
+            if wh == "on the belt":
+                on_belt.append("%s at %.0f cm" % (self.names[n], 100 * bcfg.from_world(x, y)[0]))
+        if bcfg is not None:
+            st = ("running %.1f cm/s" % (100 * self.belt.speed)) if self.belt.running else "stopped"
+            self._val("i_belt", "Belt %s.%s" % (st, ("  On it: " + ", ".join(on_belt)) if on_belt else "  Nothing on it."))
+        self._val("i_last", self.last_msg[0] if self.last_msg else "-")
+
+    # ------------------------------------------------------------ startup health check
+    def start_health_check(self, recheck_mic=False):
+        def work():
+            if recheck_mic:
+                self.voice.check_mic()
+            cfg = self.intent.cfg
+            res = {"mic": health_mod.check_mic(self.voice.mic_name, self.voice.mic_error), "gpu": health_mod.check_gpu(),
+                   "ollama": health_mod.check_ollama(cfg["url"], cfg["model"])}
+            self.health_q.append(res)
+        threading.Thread(target=work, daemon=True).start()
+
+    def health_checks(self):
+        v = self.voice
+        out = dict(self.health_ext)
+        out["calib"] = health_mod.check_calibration(self.calibrated(), self.calib["state"], self.calib["error"])
+        out["voice"] = health_mod.check_voice_model(v.status, v.error, present=model_present(v.model_size),
+                                                    device=v.device.split()[0] if v.device else "")
+        return out
+
+    def update_health(self, now):
+        if now - self.t_health < 0.4:
+            return
+        self.t_health = now
+        while self.health_q:
+            self.health_ext.update(self.health_q.popleft())
+        if self.health_recheck_at and now > self.health_recheck_at:
+            self.health_recheck_at = 0.0
+            self.start_health_check()
+        checks = self.health_checks()
+        lab = {"ok": "OK", "warn": "WARN", "bad": "FAIL", "wait": "..."}
+        for k in ui_build.HEALTH_KEYS:
+            c = checks.get(k) or health_mod.Check(k, ui_build.HEALTH_LABELS[k], "wait", "checking ...")
+            for pre in ("d", "p"):
+                self._cfg("%s_%s_dot" % (pre, k), label=lab[c.level])
+                self._theme("%s_%s_dot" % (pre, k), "chip_" + c.level)
+                self._val("%s_%s_txt" % (pre, k), c.detail)
+                self._cfg("%s_%s_fix" % (pre, k), show=bool(c.fix), label=c.fix_label)
+        self._val("p_msg", self.health_msg)
+        worst = health_mod.worst(list(checks.values())) if len(checks) == len(ui_build.HEALTH_KEYS) else "wait"
+        if worst == "ok" and not self.health_touched:                    # all green: the popup closes itself after a moment
+            self.health_ok_since = self.health_ok_since or now
+            if now - self.health_ok_since > 6.0 and not self.test:
+                dpg.configure_item("health_win", show=False)
+                self.health_touched = True
+        else:
+            self.health_ok_since = None
+
+    def on_health_close(self):
+        self.health_touched = True
+        dpg.configure_item("health_win", show=False)
+
+    def on_health_recheck(self):
+        self.health_msg = "checking ..."
+        self.start_health_check(recheck_mic=True)
+
+    def on_health_fix(self, sender, app_data, user_data):
+        c = self.health_checks().get(user_data)
+        if c is None or not c.fix:
+            return
+        self.health_touched = True
+
+        def work():
+            f = c.fix
+            if f == "start_ollama":
+                ok, msg = health_mod.start_ollama()
+                self.health_recheck_at = time.perf_counter() + 4.0
+            elif f == "pull_model":
+                ok, msg = health_mod.pull_model(self.intent.cfg["model"])
+                self.health_recheck_at = time.perf_counter() + 20.0
+            elif f == "recheck":
+                self.voice.check_mic()
+                ok, msg = True, "checked the microphone again"
+                self.start_health_check()
+            elif f == "recalibrate":
+                self.req.append("recal")
+                ok, msg = True, "calibration started"
+            elif f == "load_voice":
+                self.voice.start_loading()
+                ok, msg = True, "loading the voice model ..."
+            else:
+                ok, msg = False, "no fix"
+            self.health_msg = msg
+            self.tee("[health] %s -> %s" % (f, msg))
+        threading.Thread(target=work, daemon=True).start()
+
+    # ------------------------------------------------------------ PDF report
+    def on_report(self):
+        if self.report_busy:
+            return
+        self.report_busy = True
+        self.report_msg = "Making the report ..."
+        threading.Thread(target=self.report_worker, daemon=True).start()
+
+    def report_worker(self):
+        try:
+            from sim.report_pdf import build_report
+            logs = sorted(glob.glob(os.path.join(ROOT, "results", "kin_logs", "*.txt")))
+            logs = [p for p in logs if os.path.basename(p)[:15] >= self.session_stamp]
+            if not logs:
+                self.report_msg = "No runs yet. Run a task first, then make the report."
+                return
+            self.report_msg = "Making the report from %d run(s) ..." % len(logs)
+            path = build_report(logs, os.path.join(ROOT, "results", "reports"))
+            self.report_msg = "Report saved: " + os.path.basename(path)
+            self.report_path = path
+            self.tee("[report] " + path)
+            if not self.test:
+                os.startfile(path)
+        except Exception as e:                                   # noqa: BLE001
+            self.report_msg = "Report failed: %s" % str(e)[:60]
+            self.tee("[report] ERROR %s: %s" % (type(e).__name__, e))
+        finally:
+            self.report_busy = False
 
     def set_status(self, st):
         self.status = st
-        dpg.configure_item("chip", label=st)
-        dpg.bind_item_theme("chip", self.chip_th[st])
 
     def set_busy(self, busy):
         self.busy = busy
@@ -648,7 +912,7 @@ class App:
         for t in ("b_belt", "sl_belt", "b_feed", "cb_feed", "ck_beltpick", "cb_beltzone"):
             dpg.configure_item(t, enabled=(not busy) and (self.belt is not None) and (ok or t in ("b_belt", "sl_belt")))
         dpg.configure_item("b_recal", enabled=(not busy) and can_calib)
-        for t in ("b_rand", "b_centre", "b_layout"):
+        for t in ("b_rand", "b_centre", "b_layout", "b_savestart"):
             dpg.configure_item(t, enabled=not busy)
         if not busy:
             dpg.configure_item("b_stop", enabled=False)
@@ -674,7 +938,7 @@ class App:
         dpg.set_value("t_sel", "Sliders move: %s cube%s" % (self.names[self.sel],
                                                            "" if c["on"] else "  (not in scene)"))
         for n in self.names:
-            dpg.bind_item_theme("cb_%d" % n, self.cube_th[n][n == self.sel])
+            dpg.bind_item_theme("cb_%d" % n, self.th["cube"][n][n == self.sel])
             dpg.set_value("ck_%d" % n, self.cs[n]["on"])
 
     def on_select(self, sender, app_data, user_data):
@@ -700,6 +964,8 @@ class App:
 
     def on_speed(self):
         self.w.speed = float(dpg.get_value("sl_speed"))
+        self.cfg["playback_speed"] = self.w.speed
+        self.save_cfg()
 
     # ------------------------------------------------------------ conveyor
     def on_belt_toggle(self):
@@ -713,6 +979,8 @@ class App:
         if self.belt is None or self.busy:
             return
         self.belt.set_speed(float(dpg.get_value("sl_belt")) / 100.0)
+        self.cfg["belt"]["speed_cm_s"] = round(100 * self.belt.speed, 2)
+        self.save_cfg()
 
     def on_feed(self):
         if self.belt is None or self.busy:
@@ -933,7 +1201,11 @@ class App:
         if self.busy:
             return
         if isinstance(r, tuple):
-            if r[0] == "toggle":
+            if r[0] == "run_text":
+                self.submit_command(dpg.get_value("cmd_in"), "text")
+            elif r[0] == "confirm":
+                self.submit_command(r[1], "text")
+            elif r[0] == "toggle":
                 self.toggle_cube(r[1], r[2])
             elif r[0] == "cmd":
                 if self.calibrated() and self.calib["state"] != "running":
@@ -954,6 +1226,8 @@ class App:
             else:
                 for n, (x, y, yaw) in lay.items():
                     self.set_cube_state(n, x, y, math.degrees(yaw))
+        elif r == "reset":
+            self.queue_reset()
         elif r == "home":
             self.do_home()
         elif r == "recal":
@@ -996,6 +1270,10 @@ class App:
         zone = int(dpg.get_value("cb_zone"))
         self.set_busy(True)
         self.set_status("Running")
+        self.last_msg = None
+        self.run_i = self.run_n = 1
+        self.task_rows = [["place %s (cube %d) in zone %d" % (self.names[n], n, zone), "running", ""]]
+        self.refresh_tasks()
         cur = self.state_tuple(n)
         self.k += 1
         self.tee("--- run %d: %s cube x=%.0f y=%.0f mm yaw=%.0f%s -> zone %d ---" % (
@@ -1022,6 +1300,12 @@ class App:
         self.after_motion()
         self.show_result(rec)
         self.set_busy(False)
+        ok = bool(rec) and rec["outcome"] == "SUCCESS"
+        self.task_rows[0][1] = "done" if ok else "failed"
+        self.refresh_tasks()
+        self.last_msg = (("Done - %s placed in zone %d (%.1f mm error)" % (self.names[n], zone, rec["place_err_mm"]) if ok and rec.get("place_err_mm") not in ("", None)
+                          else ("Done - pick and place OK" if ok else "Failed - %s. Open Details > Log to see why." % (rec.get("outcome", "error") if rec else "error"))),
+                         GREEN if ok else RED)
         self.test_result = rec["outcome"] if rec else "ERROR"
 
     # ------------------------------------------------------------ commands (text now, voice later)
@@ -1141,7 +1425,7 @@ class App:
 
     def queue_tasks(self, tasks, text, source):
         if self.busy or not self.calibrated() or self.calib["state"] == "running":
-            dpg.set_value("cmd_err", "busy or not calibrated - command not started")
+            dpg.set_value("cmd_err", "Cannot start yet: wait for the arm to finish, or for the calibration.")
             dpg.configure_item("cmd_err", show=True)
             return False
         self.task_rows = [[t.describe(self.names), "queued", ""] for t in tasks]
@@ -1249,17 +1533,20 @@ class App:
         dpg.configure_item("cmd_echo", show=bool(res.echo))
 
     def refresh_tasks(self):
+        dpg.configure_item("t_empty", show=not self.task_rows)
         dpg.delete_item("t_task", children_only=True, slot=1)
         for i, (txt, st, err) in enumerate(self.task_rows, 1):
             with dpg.table_row(parent="t_task"):
                 dpg.add_text(str(i), color=MUTED)
                 dpg.add_text(txt, wrap=sc(190))
-                dpg.add_text(st, color=TASK_COL.get(st, TEXT))
+                dpg.add_text(st, color=self.tok(TASK_COL.get(st, TEXT)))
                 dpg.add_text(err, color=MUTED)
 
     def do_command(self, tasks, text, source="text"):
         self.set_busy(True)
         self.set_status("Running")
+        self.last_msg = None
+        self.run_i, self.run_n = 0, len(tasks)
         self.cmd_stop = False
         dpg.configure_item("b_stop", enabled=True)
         self.step_n, self.run_t0 = 0, time.perf_counter()
@@ -1278,6 +1565,7 @@ class App:
             if rec is not None and state in ("done", "failed"):
                 self.show_result(rec)
             if state == "running":
+                self.run_i = i
                 self.tee("--- task %d/%d: %s ---" % (i, len(tasks), self.task_rows[i - 1][0]))
         recs = []
         try:
@@ -1298,7 +1586,15 @@ class App:
                 self.task_rows[j][1] = "skipped"
         self.refresh_tasks()
         self.after_motion()
+        if any(t.action == "reset" for t in tasks):
+            self.cam_frozen = False
+            self.cam_dirty = True
         ok = bool(recs) and all(r.get("outcome") == "SUCCESS" for r in recs) and len(recs) == len(tasks)
+        n_ok = sum(r.get("outcome") == "SUCCESS" for r in recs)
+        dt_cmd = time.perf_counter() - self.run_t0
+        self.last_msg = (("Done - %d/%d tasks OK (%.1f s)" % (n_ok, len(tasks), dt_cmd)) if ok else
+                         ("Stopped after the current task - %d/%d done" % (n_ok, len(tasks)) if self.cmd_stop else
+                          "Failed - %d of %d tasks done. Open Details > Log to see why." % (n_ok, len(tasks))), GREEN if ok else (AMBER if self.cmd_stop else RED))
         self.tee("[command] done: %d/%d tasks SUCCESS (%.1f s)" % (
             sum(r.get("outcome") == "SUCCESS" for r in recs), len(tasks), time.perf_counter() - self.run_t0))
         self.set_busy(False)
@@ -1314,7 +1610,7 @@ class App:
         oc = rec["outcome"]
         ok = oc == "SUCCESS"
         dpg.set_value("r_outcome", oc)
-        dpg.configure_item("r_outcome", color=GREEN if ok else RED)
+        dpg.configure_item("r_outcome", color=self.tok(GREEN if ok else RED))
         dpg.set_value("r_true", "x %.0f  y %.0f mm   yaw %.1f%s" % (1000 * rec["true_x"], 1000 * rec["true_y"],
                                                                   rec["true_yaw_deg"], DEG))
         if rec["est_x"] != "":
@@ -1338,6 +1634,18 @@ class App:
                 rec["belt_frames"], ("%.1f" % rec["belt_track_err_mm"]) if rec.get("belt_track_err_mm") not in (None, "") else "-",
                 ("%.1f" % rec["grasp_offset_mm"]) if rec.get("grasp_offset_mm") not in (None, "") else "-"))
         self.hist.insert(0, rec)
+        dpg.set_value("lr_outcome", oc)
+        dpg.configure_item("lr_outcome", color=self.tok(GREEN if ok else RED))
+        parts = []
+        if rec.get("task_text"):
+            parts.append(rec["task_text"])
+        if rec["place_err_mm"] != "":
+            parts.append("Place error %.1f mm" % rec["place_err_mm"])
+        if rec["est_x"] != "":
+            parts.append("Pose error %.1f mm / %.1f%s" % (rec["pos_err_mm"], abs(rec["yaw_err_deg"]), DEG))
+        if rec.get("detail"):
+            parts.append(rec["detail"][:90])
+        dpg.set_value("lr_text", "\n".join(parts) or "-")
         if not self.busy:
             self.set_status("Done" if ok else "Failed")
 
@@ -1389,6 +1697,11 @@ class App:
 
     def test_tick(self, now):
         s = self.test_stage
+        if not self._shot_start and now - self.t_start > 3.0:
+            self._shot_start = True
+            self.take_shots("00_startup")
+            if not os.environ.get("XARM_APP_KEEP_HEALTH"):
+                self.on_health_close()
         if s == 0 and self.calib["state"] == "running" and not self.shot0 and now - self.t_start > 12:
             self.shot0 = True
             self.take_shots("00_calibrating")
@@ -1452,6 +1765,15 @@ class App:
             self.test_t, self.test_stage = now, 3
         elif s == 3 and now - self.test_t > 1.0:
             self.take_shots("03_after_place")
+            if os.environ.get("XARM_APP_DETAILS"):                 # test hook: Details open shot + report
+                self.ui_req.append(("details",))
+                for _ in range(40):
+                    self.pump(force=True)
+                    time.sleep(0.02)
+                self.take_shots("04_details")
+            if os.environ.get("XARM_APP_REPORT"):
+                self.report_worker()
+                self.tee("[test] report: %s" % self.report_msg)
             self.test_stage = 4
 
     def set_sliders(self, x, y, yaw_deg):
@@ -1468,7 +1790,10 @@ class App:
                 self.poll_voice()
                 self.poll_think()
                 while self.req:
-                    self.handle(self.req.popleft())
+                    try:
+                        self.handle(self.req.popleft())
+                    except EmergencyStop:
+                        self.after_estop()
                 if not self.busy:
                     self.belt_idle_advance(now)
                     tf = time.perf_counter()
@@ -1487,7 +1812,7 @@ class App:
                     if self.test_result == "NOPARSE":
                         return 2
                     if self.test_stage == 4:
-                        return 0 if self.test_result == "SUCCESS" else 2
+                        return 0 if self.test_result in ("SUCCESS", "STOPPED") else 2
                     if now - self.t_start > 600:
                         self.tee("[test] timeout")
                         return 3
@@ -1529,6 +1854,14 @@ class App:
 
     def close(self):
         self.cancel = True
+        try:
+            if not FORCED_VP and dpg.is_dearpygui_running():
+                vw, vh = dpg.get_viewport_width(), dpg.get_viewport_height()
+                if vw >= 800 and vh >= 500:
+                    self.cfg["viewport"] = [int(vw), int(vh)]
+            self.save_cfg()
+        except Exception:
+            pass
         if self.worker is not None:
             self.worker.join(timeout=8)
         try:

@@ -42,6 +42,7 @@ from sim import trajectory as traj  # noqa: E402
 from sim.c270_camera import C270SimCamera, load_cfg  # noqa: E402
 from sim.ik_adapter import PyBulletIK  # noqa: E402
 from sim.pyb_world import SimWorld, T_from, Tinv, rot_err_rad  # noqa: E402
+from sim.safety import EmergencyStop  # noqa: E402
 
 BANNER = ("SIMULATION ONLY | camera = C270 model from public spec + PLACEHOLDER noise | "
           "grasp = kinematic attach (L2.5) | gripper = xArm Gripper stand-in | IK = PyBullet (MoveIt/pick_ik later)")
@@ -628,7 +629,7 @@ class Pipeline:
             self.phase = "idle"
             self.world.on_segment = None
             self.running_k = None
-            stopped = isinstance(failure, UserStop) or (isinstance(failure, pb.error) and is_disconnect_error(failure))
+            stopped = isinstance(failure, (UserStop, EmergencyStop)) or (isinstance(failure, pb.error) and is_disconnect_error(failure))
             if use_kin and not stopped:
                 r = rec if rec is not None else self._cur_rec
                 if r is not None and (task_meta is None or self.kin.segs):

@@ -25,7 +25,7 @@ from sim import commands as cm
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(ROOT, "config", "ai.yaml")
-ACTIONS = ("place", "stack", "home", "belt_start", "belt_stop", "belt_speed", "feed", "pick_belt")
+ACTIONS = ("place", "stack", "home", "reset", "belt_start", "belt_stop", "belt_speed", "feed", "pick_belt")
 DEFAULTS = {"provider": "ollama", "model": "qwen2.5:3b", "url": "http://localhost:11434", "timeout": 30.0,
             "confirm_voice": True, "confirm_text_rules": False}
 
@@ -245,6 +245,8 @@ def tasks_from_dicts(items: List[dict], ctx: Context, text: str = "") -> cm.Pars
                 res.errors.append("stack needs a cube and a target cube")
                 continue
             t.cube, t.onto = cube, onto
+        elif a == "reset":
+            t.cube = cube                                   # None = all cubes
         elif a == "feed":
             if cube is None:
                 res.errors.append("feed needs a cube")
