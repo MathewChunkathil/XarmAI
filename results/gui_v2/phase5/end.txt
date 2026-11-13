@@ -1,0 +1,7 @@
+set [self.tour_action("next") for _ in range(6)]
+wait 1
+shot t7_end_keys
+set self.tour_action("done")
+wait 1
+shot z1_after_tour
+end

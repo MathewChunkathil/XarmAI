@@ -50,8 +50,15 @@ HELP_TEXT = (
     "\n"
     "STATUS COLOURS\n"
     "  green = OK   amber = waiting / warning   red = problem\n"
+    "  The bar under the status line shows a Tip when the robot is idle.\n"
     "\n"
-    "The walkthrough is coming in a next version.")
+    "LEARN\n"
+    "  Tour: six stops (status, talk, map, cubes, conveyor, details).\n"
+    "    Enter = next, Left = back, Esc = skip. Replay it with the button above.\n"
+    "  Missions: three short hands-on tasks. The robot waits for you and\n"
+    "    ticks each one: 1 move a cube, 2 catch from the belt, 3 reset the cubes.\n"
+    "  Calibration: Details > Calibration > Guide explains the numbers\n"
+    "    and when to recalibrate.")
 
 
 # ------------------------------------------------------------------------------------------------ helpers
@@ -330,6 +337,7 @@ TIPS = {"ck_speak": "Read the robot's answers and questions aloud.",
         "b_savestart": "Remember where the cubes are now as the start layout.",
         "b_details": "Kinematics, joint plot, calibration, startup check, log.",
         "b_3d": "Bring the 3D window to the front, or send it behind.",
+        "b_calguide": "What calibration is, what the numbers mean, when to recalibrate, and the Recalibrate button.",
         "b_report": "Build a PDF with the numbers of this session's runs and open it.",
         "b_hc": "Switch between the normal and the high-contrast colours.",
         "chip_voice": "Click for the startup check.", "chip_brain": "Click for the startup check.",
@@ -406,7 +414,10 @@ def _details(app, dpg):
                 text(app, dpg, "-", "text", tag="c_src", wrap=0)
                 text(app, dpg, "", "muted", tag="c_rms", wrap=0)
                 text(app, dpg, "", "muted", tag="c_ext", wrap=0)
-                btn(app, dpg, "Recalibrate", "b_recal", lambda s, a, u: app.req.append(u), -1, 28, app.th["ghost"], user="recal")
+                text(app, dpg, "-", "muted", tag="c_verdict", wrap=0)
+                with dpg.group(horizontal=True):
+                    btn(app, dpg, "Recalibrate", "b_recal", lambda s, a, u: app.req.append(u), 104, 28, app.th["ghost"], user="recal")
+                    btn(app, dpg, "Guide", "b_calguide", app.on_calib_guide, -1, 28, app.th["ghost"])
                 with dpg.group(horizontal=True):
                     btn(app, dpg, "Pick & Place", "b_pick", lambda: app.req.append("pick"), 104, 28, app.th["primary"])
                     text(app, dpg, "selected cube to zone", "muted")
@@ -488,10 +499,12 @@ def _menu_popup(app, dpg):
 
 def _help_popup(app, dpg):
     with dpg.window(tag="help_win", label="Help", no_collapse=True, show=False, width=520, height=470, pos=[200, 120]):
+        with dpg.group(horizontal=True):                      # buttons first: they stay visible without scrolling
+            btn(app, dpg, "Replay tour", "h_tour", lambda: app.on_replay_tour(), 120, 30, app.th["primary"])
+            btn(app, dpg, "Start missions", "h_missions", lambda: app.on_start_missions(), 140, 30, app.th["ghost"])
+            btn(app, dpg, "Close", "h_close", lambda: dpg.configure_item("help_win", show=False), 90, 30, app.th["ghost"])
+        dpg.add_separator()
         dpg.add_text(HELP_TEXT, tag="help_text")
-        dpg.add_spacer(height=6)
-        dpg.add_button(label="Close", tag="h_close", callback=lambda: dpg.configure_item("help_win", show=False), width=100, height=28)
-        size(app, "h_close", 100, 28)
 
 
 # ------------------------------------------------------------------------------------------------ layout
@@ -548,6 +561,7 @@ def apply_layout(app, vw, vh):
     # health popup centred
     pw_, ph_ = int(520 * U), int(405 * U)
     dpg.configure_item("health_win", width=pw_, height=ph_, pos=[max(0, (vw - pw_) // 2), max(0, int(vh * 0.2))])
-    dpg.configure_item("help_win", width=int(540 * U), height=int(610 * U), pos=[max(0, (vw - int(540 * U)) // 2), int(vh * 0.12)])
+    hh = min(int(700 * U), vh - int(30 * U))
+    dpg.configure_item("help_win", width=int(560 * U), height=hh, pos=[max(0, (vw - int(560 * U)) // 2), max(int(8 * U), (vh - hh) // 2)])
     app.layout_key = (vw, vh, app.f, app.details_open)
     return L

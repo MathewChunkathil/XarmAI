@@ -1,0 +1,28 @@
+wait 1
+shot h1_first_tip
+cmd put the blue cube in zone 2
+click yes
+waitidle
+wait 1
+shot h2_zone_tip
+click feed
+waitidle
+wait 1
+shot h3_belt_tip
+set self.on_details()
+wait 1
+shot c1_details
+set self.on_calib_guide()
+wait 1
+shot c2_wizard
+set self.dpg.configure_item("calib_win", show=False); self.on_details()
+set self.ui_req.append(("help",))
+wait 1
+shot e1_help
+set self.dpg.configure_item("help_win", show=False)
+set self.set_cube_state(3, 0.64, 0.0, 0.0)
+wait 1
+cmd put the blue cube in zone 1
+wait 1
+shot e2_error_no_tip
+end

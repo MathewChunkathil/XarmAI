@@ -171,6 +171,8 @@ class Chat:
             self._txt(card, r, "soft")
         if note:
             self._txt(card, note, "muted")
+        with self.dpg.group(horizontal=True, parent=card) as bar:           # a way out, not only words
+            self._button(bar, "Reset all cubes  (R)", self.app.on_card_btn, "resetall", self._btn_w(2), self.app.th["primary"])
         return d
 
     def run_card(self):

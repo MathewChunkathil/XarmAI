@@ -1,0 +1,177 @@
+pybullet build time: Nov 12 2026 14:39:59
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:483: DeprecationWarning: Call to deprecated function add_font_range_hint (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:484: DeprecationWarning: Call to deprecated function add_font_range (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range(0x2010, 0x2030)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:497: DeprecationWarning: Call to deprecated function add_font_range_hint (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:498: DeprecationWarning: Call to deprecated function add_font_range (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range(0x1F3A4, 0x1F3A4)
+[app] calibration cache ready (2026-11-13 12:10:46)
+[app] constructed in 1.3 s
+[scn] > shot t1_status
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved t1_status
+[brain] Brain: Ollama qwen2.5:3b ready
+[voice] model small.en ready on GPU (cuda float16) in 2.4 s
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved 00_startup
+[scn] > set self.tour_action("next")
+[scn] > shot t2_talk
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved t2_talk
+[scn] > set self.tour_action("next")
+[scn] > shot t3_map
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved t3_map
+[scn] > set self.tour_action("next")
+[scn] > shot t4_cubes
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved t4_cubes
+[scn] > set self.tour_action("next")
+[scn] > shot t5_conveyor
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved t5_conveyor
+[scn] > set self.tour_action("next")
+[scn] > shot t6_details
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved t6_details
+[scn] > set self.tour_action("next")
+[scn] > shot t7_end
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved t7_end
+[scn] > set self.tour_action("missions")
+[tour] missions
+[tutorial] missions started
+[scn] > shot m0_start
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved m0_start
+[scn] > cmd put the red cube in zone 1
+[command/text] 'put the red cube in zone 1' -> 1) place red (cube 1) in zone 1 [rules]
+[tutorial] proposal -> mission 1 step 2
+[preview] planned in 0.3 s: ok
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved 02_confirm
+[scn] result: -
+[scn] > shot m1_plan
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved m1_plan
+[scn] > click yes
+[command/text] 'yes' -> confirmed
+[tutorial] confirmed -> mission 1 step 3
+--- task 1/1: place red (cube 1) in zone 1 ---
+  pick pose source : perception (camera, tags 0,1, 3/3 frames)
+  target           : zone 1 slot (0.320, -0.290) from workspace.yaml place_zones -> (0.320, -0.290, 0.027)
+id             yaw_deg status    reason               motion  clear  kinem  grasp   time   total
+------------------------------------------------------------------------------------------------
+task01-c00        -0.0 SELECTED                        0.490  0.000  0.637  0.000  0.000   0.225
+task01-c01        90.0 GENERATED                       0.720  0.000  0.637  0.000  0.000   0.271
+task01-c02       180.0 GENERATED                       1.000  0.000  0.637  0.000  0.000   0.327
+task01-c03       -90.0 GENERATED                       0.769  0.000  0.637  0.000  0.000   0.281
+  neighbours considered: green, blue -> 0 of 4 candidates rejected NEIGHBOR_COLLISION
+  chosen task01-c00 (rank 1 of 4 feasible), total 0.225
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved 02_mid_motion
+  place err 1.6 mm (tol 10), upright=True -> SUCCESS  [21.4s]
+  kin log: results/kin_logs/20261114_034439_task01_red_to_zone1_SUCCESS.txt (+ .csv)
+[command] done: 1/1 tasks SUCCESS (22.8 s)
+[tutorial] run_done -> mission 2 step 1
+[scn] > waitidle
+[scn] > shot m1_done
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved m1_done
+[scn] > set self.on_belt_toggle()
+[tutorial] belt_on -> mission 2 step 2
+[belt] running at 3.0 cm/s
+[scn] > wait 0.5
+[scn] > shot m2_belt_on
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved m2_belt_on
+[scn] > click feed
+--- task 1/1: feed red (cube 1) onto the conveyor ---
+  red cube fed at s=40 mm, lateral +3.3 mm, yaw -83 deg; belt running 3.0 cm/s
+  kin log: results/kin_logs/20261114_034505_task01_feed_red_SUCCESS.txt (+ .csv)
+[command] done: 1/1 tasks SUCCESS (3.2 s)
+[scn] > set self.dpg.set_value("ck_autocatch", True); self.on_belt_opts()
+[scn] > waitfor len(self.R.belt.catches) > 0 and not self.busy
+[auto] pick red (cube 1) from the conveyor, place in zone 1
+--- task 1/1: pick red (cube 1) from the conveyor, place in zone 1 ---
+  belt tracking: v_est 30.01 +- 0.01 mm/s (true 30.00, err +0.01), 5/5 frames
+id             yaw_deg status    reason               motion  clear  kinem  grasp   time   total
+------------------------------------------------------------------------------------------------
+task01-c00         7.3 SELECTED                        0.618  0.000  0.623  0.000  0.000   0.248
+task01-c01        97.3 GENERATED                       0.926  0.000  0.623  0.000  0.000   0.310
+task01-c02      -172.7 GENERATED                       1.000  0.000  0.623  0.000  0.000   0.325
+task01-c03       -82.7 GENERATED                       0.693  0.000  0.623  0.000  0.000   0.263
+  chosen task01-c00 (rank 1), t* = +2.16 s (join 1.32 + hover 0.20 + descend 0.63), predicted s = 133 mm
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved 02a_mid_tracking
+  grasp: tool-vs-cube xy 0.48 mm at contact, offset 0.48 mm after closing (closing axis 0.46 mm)
+  place err 0.5 mm (tol 10), upright=True -> SUCCESS  [15.7s]
+  kin log: results/kin_logs/20261114_034509_task01_red_belt_to_zone1_SUCCESS.txt (+ .csv)
+[tutorial] task_done -> mission 3 step 1
+[command] done: 1/1 tasks SUCCESS (16.7 s)
+[scn] > wait 1
+[scn] > shot m2_done
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved m2_done
+[scn] > set self.req.append("reset")
+--- task 1/1: reset all cubes to their start spots ---
+[tutorial] task_done -> mission 3 step 1
+[command] done: 1/1 tasks SUCCESS (0.0 s)
+[scn] > waitidle
+[scn] > wait 1
+[scn] > shot m3_done
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved m3_done
+[scn] > end
+[scn] done; catches recorded: 1
+[app] first Ready at 1.8 s after launch
+argv[0]=--width=1194
+argv[1]=--height=768
+starting thread 0
+started testThreads thread 0 with threadHandle 0000000000000754
+argc=4
+argv[0] = --unused
+argv[1] = --width=1194
+argv[2] = --height=768
+argv[3] = --start_demo_name=Physics Server
+ExampleBrowserThreadFunc started
+Version = 4.6.0 - Build 32.0.101.6314
+Vendor = Intel
+Renderer = Intel(R) Arc(TM) Graphics
+b3Printf: Selected demo: Physics Server
+starting thread 0
+started MotionThreads thread 0 with threadHandle 0000000000000A80
+MotionThreadFunc thread started
+argv[0]=
+b3Printf: b3Warning[examples/Importers/ImportURDFDemo/BulletUrdfImporter.cpp,1181]:
+
+b3Printf: No default visual for URDF_GEOM_PLANE
+numActiveThreads = 0
+stopping threads
+Thread with taskId 0 with handle 0000000000000A80 exiting
+Thread TERMINATED
+finished
+numActiveThreads = 0
+btShutDownExampleBrowser stopping threads
+Thread with taskId 0 with handle 0000000000000754 exiting
+Thread TERMINATED
+exit 0

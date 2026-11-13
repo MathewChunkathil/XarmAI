@@ -1,0 +1,63 @@
+pybullet build time: Nov 12 2026 14:39:59
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:483: DeprecationWarning: Call to deprecated function add_font_range_hint (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:484: DeprecationWarning: Call to deprecated function add_font_range (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range(0x2010, 0x2030)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:497: DeprecationWarning: Call to deprecated function add_font_range_hint (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:498: DeprecationWarning: Call to deprecated function add_font_range (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range(0x1F3A4, 0x1F3A4)
+[app] calibration cache ready (2026-11-13 12:10:46)
+[app] constructed in 1.4 s
+[scn] > set [self.tour_action("next") for _ in range(6)]
+[scn] > wait 1
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[brain] Brain: Ollama qwen2.5:3b ready
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved 00_startup
+[scn] > shot t7_end_keys
+[voice] model small.en ready on GPU (cuda float16) in 2.7 s
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved t7_end_keys
+[scn] > set self.tour_action("done")
+[tour] done
+[scn] > wait 1
+[scn] > shot z1_after_tour
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1366,0,2560,768', 'XarmAI - Pic -9,0,1357,768'] | dpg vp 1344x712 | dpi_aware=1
+[shot] saved z1_after_tour
+[scn] > end
+[scn] done; catches recorded: 0
+[app] first Ready at 1.9 s after launch
+argv[0]=--width=1194
+argv[1]=--height=768
+starting thread 0
+started testThreads thread 0 with threadHandle 00000000000007AC
+argc=4
+argv[0] = --unused
+argv[1] = --width=1194
+argv[2] = --height=768
+argv[3] = --start_demo_name=Physics Server
+ExampleBrowserThreadFunc started
+Version = 4.6.0 - Build 32.0.101.6314
+Vendor = Intel
+Renderer = Intel(R) Arc(TM) Graphics
+b3Printf: Selected demo: Physics Server
+starting thread 0
+started MotionThreads thread 0 with threadHandle 0000000000000AA8
+MotionThreadFunc thread started
+argv[0]=
+b3Printf: b3Warning[examples/Importers/ImportURDFDemo/BulletUrdfImporter.cpp,1181]:
+
+b3Printf: No default visual for URDF_GEOM_PLANE
+numActiveThreads = 0
+stopping threads
+Thread with taskId 0 with handle 0000000000000AA8 exiting
+Thread TERMINATED
+finished
+numActiveThreads = 0
+btShutDownExampleBrowser stopping threads
+Thread with taskId 0 with handle 00000000000007AC exiting
+Thread TERMINATED
+exit 0

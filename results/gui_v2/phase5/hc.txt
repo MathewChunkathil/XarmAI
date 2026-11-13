@@ -1,0 +1,22 @@
+set self.ui_req.append(("contrast",))
+set self.ui_req.append(("scale", 1))
+set self.ui_req.append(("scale", 1))
+wait 1
+shot x1_hc_status
+set self.tour_action("next")
+set self.tour_action("next")
+wait 1
+shot x2_hc_map
+set self.tour_action("next")
+set self.tour_action("next")
+wait 1
+shot x3_hc_conveyor
+set self.tour_action("skip")
+wait 1
+set self.tut_start()
+wait 1
+shot x4_hc_missions
+set self.on_calib_guide()
+wait 1
+shot x5_hc_wizard
+end

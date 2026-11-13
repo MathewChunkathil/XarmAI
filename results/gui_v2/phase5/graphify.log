@@ -1,0 +1,10 @@
+Updating code graph in . (no LLM needed)...
+[graphify watch] 59 file(s) not classified (no supported extension or shebang), skipped: .gitignore, C768stop.log, D768hc.log, LICENSE, a1080.log, a768.log (+53 more)
+[graphify watch] Incremental: re-extracting 156 of 722 scanned files that changed since the last build.
+  AST cache: 0/26 files served from cache (0%); 26 to extract
+[graphify watch] community set changed since labeling (36 saved labels, 156 communities now; renamed 17 community(ies) by their hub). Run `graphify label` to refresh names with the LLM.
+[graphify] backed up curated graph (5 files) -> 2026-11-14/
+[graphify watch] Rebuilt: 2225 nodes, 4929 edges, 156 communities
+[graphify watch] graph.json, graph.html and GRAPH_REPORT.md updated in graphify-out
+Code graph updated. For doc/paper/image changes run /graphify --update in your AI assistant.
+Tip: set GEMINI_API_KEY or GOOGLE_API_KEY to use Gemini for semantic extraction.

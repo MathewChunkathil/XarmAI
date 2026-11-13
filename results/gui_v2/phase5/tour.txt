@@ -1,0 +1,33 @@
+shot t1_status
+set self.tour_action("next")
+shot t2_talk
+set self.tour_action("next")
+shot t3_map
+set self.tour_action("next")
+shot t4_cubes
+set self.tour_action("next")
+shot t5_conveyor
+set self.tour_action("next")
+shot t6_details
+set self.tour_action("next")
+shot t7_end
+set self.tour_action("missions")
+shot m0_start
+cmd put the red cube in zone 1
+shot m1_plan
+click yes
+waitidle
+shot m1_done
+set self.on_belt_toggle()
+wait 0.5
+shot m2_belt_on
+click feed
+set self.dpg.set_value("ck_autocatch", True); self.on_belt_opts()
+waitfor len(self.R.belt.catches) > 0 and not self.busy
+wait 1
+shot m2_done
+set self.req.append("reset")
+waitidle
+wait 1
+shot m3_done
+end

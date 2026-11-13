@@ -186,7 +186,11 @@ class ScenePainter:
             d.draw_circle((u, w_), r, color=col, thickness=2.5, parent=L)
             d.draw_line((u - 0.7 * r, w_ - 0.7 * r), (u + 0.7 * r, w_ + 0.7 * r), color=col, thickness=3, parent=L)
             d.draw_line((u - 0.7 * r, w_ + 0.7 * r), (u + 0.7 * r, w_ - 0.7 * r), color=col, thickness=3, parent=L)
-            d.draw_text((u + 1.2 * r, w_ - 0.5 * fs), "REFUSED" if role == "place" else "REFUSED (cube here)", size=fs, color=col, parent=L)
+            lab = "REFUSED" if role == "place" else "REFUSED (cube here)"
+            tw = 0.58 * fs * len(lab)
+            tx = u + 1.2 * r if u + 1.2 * r + tw <= v.w - 2 else u - 1.2 * r - tw        # keep the label inside the map
+            ty = min(max(2.0, w_ - 0.5 * fs), v.h - fs - 2)
+            d.draw_text((max(2.0, tx), ty), lab, size=fs, color=col, parent=L)
 
     def paint_hint(self, hint):
         """Ghost preview path on the map. hint = None | {"marks": [{"i", "cube", "pick": (x, y), "place": (x, y)}],

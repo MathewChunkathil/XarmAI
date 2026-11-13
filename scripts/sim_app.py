@@ -24,6 +24,9 @@ XARM_APP_SCENARIO=<file> (scripted run: lines `cmd <text>`, `shot <name>`, `watc
 Talk (phase 3): chat + plan card (sim/ui_chat.py), ghost arm preview (sim/ghost.py), questions (sim/qa.py), failure words
 (sim/explain.py), undo stack (TaskRunner.undo_stack), beeps (sim/beep.py).
 Click to act + safety box (phase 4): sim/click_act.py (hit tests, menu, tasks), sim/safety.py (limits, refusals, speed cap).
+Learn (phase 5): walkthrough + missions (sim/tutorial.py state machines, sim/ui_learn.py overlay), smart hints (sim/hints.py, shown in
+the status bar while idle), calibration guide (sim/calib_wizard.py). The tour starts at launch when "show at start" is on; test runs
+skip it unless XARM_APP_TOUR=1. Scenario `set` helpers: self.tour_start(), self.tour_action("next"), self.tut_start(), self.hint_k = n.
 """
 import time as _t0mod
 _T_IMPORT0 = _t0mod.perf_counter()
@@ -51,19 +54,23 @@ from sim import belt_ctl as belt_ctl_mod  # noqa: E402
 from sim import beep  # noqa: E402
 from sim import belt_hints  # noqa: E402
 from sim import calib_cache as cc  # noqa: E402
+from sim import calib_wizard as cw  # noqa: E402
 from sim import click_act  # noqa: E402
 from sim import commands as cmd_mod  # noqa: E402
 from sim import explain as explain_mod  # noqa: E402
 from sim import ghost as ghost_mod  # noqa: E402
 from sim import health as health_mod  # noqa: E402
+from sim import hints as hints_mod  # noqa: E402
 from sim import intent as intent_mod  # noqa: E402
 from sim import qa as qa_mod  # noqa: E402
 from sim import safety as safety_mod  # noqa: E402
 from sim import settings as settings_mod  # noqa: E402
 from sim import tts  # noqa: E402
+from sim import tutorial as tut_mod  # noqa: E402
 from sim import ui_build  # noqa: E402
 from sim import ui_chat  # noqa: E402
 from sim import ui_layout as ul  # noqa: E402
+from sim import ui_learn  # noqa: E402
 from sim import ui_scene  # noqa: E402
 from sim import ui_theme  # noqa: E402
 from sim import zones as zn  # noqa: E402
@@ -194,6 +201,9 @@ class App:
         self.report_msg, self.report_busy, self.report_path = "", False, None
         self.session_stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         self.t_scene, self.t_key, self._estop_done, self.pb_front = 0.0, {}, False, False
+        self.tour, self.tut, self.learn = tut_mod.Tour(), tut_mod.Tutorial(), None      # walkthrough / missions (phase 5)
+        self.calib_verdict = None                          # calib_wizard.Verdict of the installed calibration
+        self.where_cache, self.hint_k, self.t_hint, self.n_cmds = {}, 0, 0.0, 0         # smart hints: place text per cube, rotation, runs so far
         self.shots = os.environ.get("XARM_APP_SHOTS", os.path.join(ROOT, "results", "sim_app", "shots"))
         self.req = collections.deque()
         self.logq = collections.deque()
@@ -373,6 +383,8 @@ class App:
         self.update_ghost(now)
         if self.chat is not None:
             self.chat.tick()
+        if self.learn is not None:
+            self.learn.update(now)
         self._val("t_report", self.report_msg)
         vw, vh = dpg.get_viewport_client_width(), dpg.get_viewport_client_height()
         if (vw, vh, self.f, self.details_open) != self.layout_key:
@@ -532,7 +544,8 @@ class App:
             for i_ in range(1, 10):                       # menu items by number key (keyboard access to the click menu)
                 dpg.add_key_press_handler(getattr(dpg, "mvKey_%d" % i_), callback=self.on_key, user_data="d%d" % i_)
             for key, name in ((dpg.mvKey_Escape, "esc"), (dpg.mvKey_Return, "enter"), (dpg.mvKey_Y, "y"), (dpg.mvKey_N, "n"),
-                              (dpg.mvKey_R, "r"), (dpg.mvKey_Slash, "slash"), (dpg.mvKey_F1, "help")):
+                              (dpg.mvKey_R, "r"), (dpg.mvKey_Slash, "slash"), (dpg.mvKey_F1, "help"),
+                              (dpg.mvKey_Right, "right"), (dpg.mvKey_Left, "left")):
                 dpg.add_key_press_handler(key, callback=self.on_key, user_data=name)
         vw, vh = (self.cfg["viewport"] if (self.cfg["viewport"] and not FORCED_VP and self.cfg["viewport"][0] <= SCR_W
                                            and self.cfg["viewport"][1] <= SCR_H) else (VP_W, VP_H))
@@ -545,8 +558,11 @@ class App:
                                              self.P.edge, self.names, self.limits)
         self.painter.show_limits = bool(self.cfg["show_limits"])
         self.draw_limits_3d()
+        self.learn = ui_learn.Learn(self, dpg)
         self.relayout(dpg.get_viewport_client_width(), dpg.get_viewport_client_height())
         dpg.configure_item("health_win", show=True)
+        if self.tour_wanted():
+            self.tour_start()
 
     def scu(self, v):
         """Logical px -> physical px at the current UI scale (theme paddings / roundings)."""
@@ -565,6 +581,8 @@ class App:
                 dpg.bind_item_theme(card["card"], self.chat_th[th])
         for t in old_c.values():
             dpg.delete_item(t)
+        if self.learn is not None:
+            self.learn.on_palette()
 
     def relayout(self, vw, vh):
         if vw < 600 or vh < 400:                          # minimised
@@ -684,7 +702,7 @@ class App:
         self.painter.paint_refused([(r.point[0], r.point[1], r.role) for r in refs])
         self.say("I cannot do that. %s" % refs[0].text.split(":", 1)[-1].strip())
         self.tee("[safety] refused %d step(s): %s" % (len(refs), "; ".join(r.text for r in refs)))
-        self.last_msg = ("Can't do that: outside the safety box", RED)
+        self.last_msg = ("Can't do that: outside the safety box. The chat says how to fix it.", RED)
         self.click_sel = None
         self.cam_dirty = True
         return True
@@ -692,6 +710,8 @@ class App:
     def on_mclick(self):
         """Any left click (main thread). A click on the scene map or the camera image opens the cube menu; a click outside an
         open menu closes it."""
+        if self.tour.active:
+            return
         mx, my = dpg.get_mouse_pos(local=False)
 
         def inside(tag):
@@ -709,7 +729,7 @@ class App:
             if time.perf_counter() - self.menu["t"] < 0.25:
                 return
             self.close_menu(clear=True)
-        if any(inside(t) for t in ("health_win", "help_win", "details_win")):
+        if any(inside(t) for t in ("health_win", "help_win", "details_win", "calib_win", "tut_win")):
             return
         for src, tag in (("map", "dl_map"), ("cam", "img_cam")):
             if inside(tag):
@@ -832,6 +852,105 @@ class App:
     def on_3d(self):
         self.ui_req.append(("3d",))
 
+    # ------------------------------------------------------------ learn: walkthrough, missions, calibration guide (phase 5)
+    def on_tour_btn(self, sender, app_data, user_data):
+        self.ui_req.append(("tour", user_data))
+
+    def on_tour_opt(self, sender, app_data):
+        self.ui_req.append(("touropt", bool(app_data)))
+
+    def on_tut_btn(self, sender, app_data, user_data):
+        self.ui_req.append(("tut", user_data))
+
+    def on_replay_tour(self):
+        self.ui_req.append(("tour", "start"))
+
+    def on_start_missions(self):
+        self.ui_req.append(("tour", "missions"))
+
+    def on_calib_guide(self):
+        self.ui_req.append(("calibwin",))
+
+    def tour_wanted(self):
+        env = os.environ.get("XARM_APP_TOUR")
+        if env is not None:
+            return env == "1"
+        return bool(self.cfg["show_tour"]) and not self.test
+
+    def tour_start(self):
+        self.close_menu(clear=True)
+        dpg.configure_item("help_win", show=False)
+        dpg.configure_item("health_win", show=False)
+        dpg.configure_item("calib_win", show=False)
+        self.tour.start()
+        self.learn.dirty()
+
+    def tour_action(self, a):
+        t = self.tour
+        if a == "start":
+            return self.tour_start()
+        if a == "missions" and not t.active:                  # Help > Start missions (no tour running)
+            dpg.configure_item("help_win", show=False)
+            return self.tut_start()
+        if not t.active:
+            return
+        if a == "next":
+            t.next()
+        elif a == "back":
+            t.back()
+        elif a == "skip":
+            t.skip()
+        elif a == "missions":
+            t.finish("missions")
+        elif a == "done":
+            t.finish("done")
+        if t.active:
+            self.learn.dirty()
+            return
+        self.learn.draw_key = None
+        if not self.health_touched:                           # the startup check was waiting behind the tour
+            dpg.configure_item("health_win", show=True)
+        self.tee("[tour] %s" % t.result)
+        if t.result == "missions":
+            self.tut_start()
+
+    def tut_state(self):
+        return {"belt_running": bool(self.belt is not None and self.belt.running)}
+
+    def tut_start(self):
+        self.tut.start(self.tut_state())
+        self.tee("[tutorial] missions started")
+
+    def tut_action(self, a):
+        if a == "exit":
+            self.tut.exit()
+        elif a == "skip":
+            self.tut.state = self.tut_state()
+            self.tut.skip_mission()
+
+    def tut_event(self, name, **data):
+        """An app event for the missions (never polled text): proposal, confirmed, run_started, task_done, run_done, belt_on."""
+        if self.tut.active:
+            self.tut.state = self.tut_state()
+            if self.tut.feed(name, **data):
+                self.tee("[tutorial] %s -> mission %d step %d" % (name, self.tut.cur + 1, self.tut.step + 1))
+
+    def hint_state(self):
+        b = self.belt
+        names = self.names
+        return {"calibrated": self.calibrated(), "calib_running": self.calib["state"] == "running",
+                "calib_level": self.calib_verdict.level if self.calib_verdict is not None else "",
+                "cubes": {n: {"name": names[n], "where": self.where_cache.get(n)} for n in names},
+                "belt": {"present": b is not None, "running": bool(b and b.running), "auto_catch": bool(self.ctl.auto_catch)},
+                "commands_run": self.n_cmds}
+
+    def current_hint(self, now):
+        """One tip for the status bar, or None (rotates every 12 s; hints.py decides what fits the state)."""
+        if now - self.t_hint > 12.0:
+            self.t_hint = now
+            self.hint_k += 1
+        return hints_mod.pick(self.hint_state(), self.hint_k)
+
     def on_chip(self):
         self.ui_req.append(("health",))
 
@@ -919,6 +1038,16 @@ class App:
             return
         self.t_key[user_data] = now
         k = user_data
+        if self.tour.active:                                          # the walkthrough owns the keyboard
+            if k in ("enter", "right"):
+                self.ui_req.append(("tour", "next" if not self.tour.at_end else "missions"))
+            elif k == "left":
+                self.ui_req.append(("tour", "back"))
+            elif k == "esc":
+                self.ui_req.append(("tour", "skip"))
+                if self.busy:
+                    self.on_estop()
+            return
         if k == "esc":
             self.ui_req.append(("menuclose",))
             self.on_estop()
@@ -968,6 +1097,15 @@ class App:
                 self.layout_key = None
             elif r[0] == "help":
                 dpg.configure_item("help_win", show=True)
+            elif r[0] == "tour":
+                self.tour_action(r[1])
+            elif r[0] == "tut":
+                self.tut_action(r[1])
+            elif r[0] == "touropt":
+                self.cfg["show_tour"] = bool(r[1])
+                self.save_cfg()
+            elif r[0] == "calibwin":
+                self.learn.open_calib()
             elif r[0] == "health":
                 dpg.configure_item("health_win", show=True)
             elif r[0] == "3d":
@@ -1088,6 +1226,13 @@ class App:
             return "Auto mode: " + auto + ". Waiting for the next cube.", ACCENT, 0.0, "auto mode on"
         return "Ready - type or say a command (hold SPACE to talk)", GREEN, 0.0, "ready"
 
+    def hint_ok(self):
+        """A tip may use the bar only when nothing else needs it: idle, no progress, no error, no waiting card, no tour."""
+        if (self.busy or self.thinking or self.pending is not None or self.voice_state != "idle" or self.tour.active
+                or self.fail is not None or self.refuse_c is not None or self.calib["state"] == "running"):
+            return False
+        return not (self.last_msg is not None and self.last_msg[1] == RED)
+
     def auto_text(self):
         """'catching into zone 3, feeding a cube every 10 s' while the auto modes are on, else ''."""
         c = self.ctl
@@ -1100,6 +1245,10 @@ class App:
 
     def update_banner(self):
         txt, col, frac, ov = self.banner_state()
+        if ov in ("", "ready", "auto mode on") and self.hint_ok():
+            h = self.current_hint(time.perf_counter())
+            if h is not None:
+                ov, frac = "Tip: " + h.text, 0.0            # empty bar: the tip sits on the dark track (readable), not on a blue fill
         self._val("b_text", txt)
         self._cfg("b_text", color=self.tok(col))
         self._val("b_bar", float(frac))
@@ -1180,10 +1329,12 @@ class App:
         for n in self.names:
             if n not in poses:
                 self._val("i_where_%d" % n, "not in the scene")
+                self.where_cache[n] = None
                 continue
             x, y, z = poses[n][0], poses[n][1], poses[n][2]
             others = [(k, p[0], p[1], p[2]) for k, p in poses.items() if k != n]
             wh = ui_scene.where(x, y, z, self.P.edge, self.P.table_z, self.P.ws, bcfg, others, n == att, self.names)
+            self.where_cache[n] = wh
             self._val("i_where_%d" % n, "%s   (x %.0f, y %.0f mm)" % (wh, 1000 * x, 1000 * y))
         if bcfg is not None:
             self.update_belt_readout(bro)
@@ -1263,8 +1414,8 @@ class App:
                 ok, msg = True, "checked the microphone again"
                 self.start_health_check()
             elif f == "recalibrate":
-                self.req.append("recal")
-                ok, msg = True, "calibration started"
+                self.ui_req.append(("calibwin",))                  # the guide explains it first; Recalibrate is inside
+                ok, msg = True, "opened the calibration guide"
             elif f == "load_voice":
                 self.voice.start_loading()
                 ok, msg = True, "loading the voice model ..."
@@ -1382,6 +1533,7 @@ class App:
         if self.belt is None or self.busy:
             return
         self.belt.running = not self.belt.running
+        self.tut_event("belt_on" if self.belt.running else "belt_off")
         self.t_belt = time.perf_counter()
         self.tee("[belt] %s at %.1f cm/s" % ("running" if self.belt.running else "stopped", 100 * self.belt.speed))
 
@@ -1411,7 +1563,7 @@ class App:
         c = self.ctl
         if self.belt is None or not (c.auto_catch or c.auto_feed_on):
             return
-        if self.busy or not self.calibrated() or self.calib["state"] == "running" or self.pending is not None or self.thinking \
+        if self.tour.active or self.busy or not self.calibrated() or self.calib["state"] == "running" or self.pending is not None or self.thinking \
                 or self.req or self.voice_state != "idle" or self.ui_req:
             return
         ops = self.R.belt
@@ -1543,6 +1695,7 @@ class App:
                                                                                 ext["poses"]))
         dpg.set_value("c_bar", 1.0)
         dpg.configure_item("c_bar", overlay="calibrated")
+        self.calib_verdict = cw.interpret(intr, ext, cw.load_thresholds())
         self.ready_t = time.perf_counter() - _T_IMPORT0
         self.ready_abs = time.perf_counter()
         self.tee("[app] calibration %s ready (%s)" % (source, d["timestamp"]))
@@ -1552,6 +1705,7 @@ class App:
         c = self.calib
         c.update(state="running", done=0, total=self.args.board_poses + self.args.calib_poses, stage="starting",
                  result=None, error=None)
+        self.calib_verdict = None
         dpg.set_value("c_src", "calibrating in background ...")
         dpg.set_value("c_bar", 0.0)
         self.set_status("Calibrating")
@@ -1950,6 +2104,7 @@ class App:
         self.clear_pending()
         prop.question = prop.question or "Here is my plan. Shall I do it?"
         self.pending = (prop, text, source)
+        self.tut_event("proposal", actions=[t.action for t in prop.tasks])
         tag = {"ollama": "  [AI guess]", "fuzzy": "  [spelling fix]"}.get(prop.source, "")
         rows = [self.task_row(t, self.names) for t in prop.tasks]
         self.card = self.chat.confirm_card(prop.question + tag, rows)
@@ -1989,6 +2144,7 @@ class App:
         keep_sel = self.click_sel
         self.clear_pending()
         self.click_sel = keep_sel
+        self.tut_event("confirmed")
         self.reply("OK, running %d step%s." % (len(tasks), "" if len(tasks) == 1 else "s"), speak=False)
         self.start_run(tasks, text, source)
 
@@ -2089,6 +2245,10 @@ class App:
                 self.submit_command(a, "text")
         elif a == "retry":
             self.do_retry()
+        elif a == "resetall":
+            self.drop_fail_card()
+            self.chat_say("you", "Reset all cubes")
+            self.queue_reset()
         elif a == "skip":
             if self.fail is not None:
                 self.drop_fail_card()
@@ -2164,7 +2324,7 @@ class App:
         return v.mic_ok and v.ready and not self.busy and self.calibrated() and self.calib["state"] != "running"
 
     def mic_press(self, src):
-        if self.voice_state != "idle" or not self.mic_can_record():
+        if self.voice_state != "idle" or not self.mic_can_record() or self.tour.active:
             return
         if src == "key" and (dpg.is_item_active("cmd_in") or dpg.is_item_focused("cmd_in")):
             return                                         # typing a space in the text box
@@ -2250,6 +2410,8 @@ class App:
             self.chat.update_run(self.run_card, self.task_rows)
 
     def do_command(self, tasks, text, source="text"):
+        self.n_cmds += 1
+        self.tut_event("run_started", actions=[t.action for t in tasks])
         self.set_busy(True)
         self.set_status("Running")
         self.last_msg = None
@@ -2272,6 +2434,8 @@ class App:
                 self.refresh_tasks()
             if rec is not None and state in ("done", "failed"):
                 self.show_result(rec)
+            if state in ("done", "failed") and 1 <= i <= len(tasks):
+                self.tut_event("task_done", action=tasks[i - 1].action, ok=(state == "done"))
             if state == "running":
                 self.run_i = i
                 self.tee("--- task %d/%d: %s ---" % (i, len(tasks), self.task_rows[i - 1][0]))
@@ -2307,6 +2471,7 @@ class App:
         self.tee("[command] done: %d/%d tasks SUCCESS (%.1f s)" % (
             sum(r.get("outcome") == "SUCCESS" for r in recs), len(tasks), time.perf_counter() - self.run_t0))
         self.run_card = None
+        self.tut_event("run_done", ok=ok)
         self.finish_command(tasks, recs, text, source, ok, n_ok, dt_cmd)
         self.set_busy(False)
         self.set_status("Done" if ok else "Failed")
