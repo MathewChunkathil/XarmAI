@@ -67,6 +67,7 @@ FEED_POS_MIN_CM, FEED_POS_MAX_CM = 3.0, 100.0        # parser range; the belt le
 BELT_ACTIONS = ("belt_start", "belt_stop", "belt_speed", "belt_step", "feed", "pick_belt", "feed_every", "feed_stop",
                 "catch_all", "catch_stop")
 ALL_ACTIONS = ("place", "stack", "home", "reset") + BELT_ACTIONS
+INTERNAL_ACTIONS = ("moveto",)        # made by the app (undo), never produced by the parser or accepted from the LLM
 
 _NUMW = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+point\s+(?:zero|one|two|three|four|five|six|seven|eight|nine))?"
 _NUM = r"(?:\d+(?:[.,]\d+)?|" + _NUMW + ")"
@@ -104,6 +105,8 @@ class Task:
     onto: Optional[int] = None          # stack / pick_belt / catch_all: the cube it goes on top of
     text: str = ""                      # the clause it came from
     value: Optional[float] = None       # belt_speed: cm/s; belt_step: -1 / +1; feed: start point cm; feed_every: seconds
+    pose: Optional[Tuple[float, float, float]] = None    # moveto (undo only, never parsed): target (x m, y m, yaw rad) on the table
+    undo: bool = False                  # this task undoes the last recorded move (the runner pops the undo stack on success)
 
     def key(self):
         return (self.action, self.cube, self.zone, self.onto)
@@ -146,6 +149,9 @@ class Task:
             return "pick %s from the conveyor, place %s" % (what, dest)
         if self.action == "stack":
             return "stack %s on %s (cube %d)" % (c, n.get(self.onto, "?"), self.onto)
+        if self.action == "moveto":
+            x, y, _ = self.pose or (0.0, 0.0, 0.0)
+            return "put %s back at x %.0f, y %.0f mm" % (c, 1000 * x, 1000 * y)
         return "place %s in zone %d" % (c, self.zone)
 
     def short(self, names: Optional[Dict[int, str]] = None) -> str:
@@ -172,6 +178,8 @@ class Task:
             return ("%s_belt_on_%s" % (who, n.get(self.onto, "cube%s" % self.onto))) if self.onto else "%s_belt_to_zone%s" % (who, self.zone)
         if self.action == "stack":
             return "%s_on_%s" % (n.get(self.cube, "cube%s" % self.cube), n.get(self.onto, "cube%s" % self.onto))
+        if self.action == "moveto":
+            return "%s_moveto" % n.get(self.cube, "cube%s" % self.cube)
         return "%s_to_zone%d" % (n.get(self.cube, "cube%s" % self.cube), self.zone)
 
 

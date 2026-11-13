@@ -83,6 +83,7 @@ class TaskRunner:
         self.records: List[dict] = []
         self._belt = None
         self.start_pos: Dict[int, tuple] = {}          # cube -> (x_m, y_m, yaw_rad) start spot ("reset the cubes" target)
+        self.undo_stack: List[dict] = []               # successful place / stack moves, newest last (see undo_task())
 
     @property
     def belt(self):
@@ -118,6 +119,7 @@ class TaskRunner:
         for n in todo:
             x, y, yaw = self.start_pos[n]
             self.put_cube(n, x, y, yaw, settle=0)
+            self.forget_moves(n)
         for _ in range(M["settle_steps"] // 4 if todo else 0):      # one short common settle (all cubes were dropped from rest height 0)
             self.w.p.stepSimulation()
         return todo
@@ -128,12 +130,46 @@ class TaskRunner:
         rec["detail"] = ("reset %s to start spots" % ", ".join(self.names.get(n, str(n)) for n in moved)) if moved else "no cube to reset"
         return rec
 
+    # ------------------------------------------------------------------ undo
+    UNDO_MAX = 20
+
+    def forget_moves(self, n):
+        """Drop recorded moves of cube n (it was teleported / fed / caught: its old 'from' pose no longer means anything)."""
+        self.undo_stack = [m for m in self.undo_stack if m["cube"] != n]
+
+    def undo_task(self):
+        """Task that puts the cube of the LAST recorded move back where it came from (table pose, or on the cube it sat on).
+        None when there is nothing to undo."""
+        while self.undo_stack and self.undo_stack[-1]["cube"] not in self.w.cubes:
+            self.undo_stack.pop()                           # that cube left the scene
+        if not self.undo_stack:
+            return None
+        m = self.undo_stack[-1]
+        sup = m["from_support"]
+        if sup is not None and sup in self.w.cubes:
+            return cmd.Task("stack", m["cube"], onto=sup, text="undo", undo=True)
+        return cmd.Task("moveto", m["cube"], pose=tuple(m["from"]), text="undo", undo=True)
+
+    def last_move_text(self):
+        t = self.undo_task()
+        return t.describe(self.names) if t is not None else ""
+
+    def _record_move(self, task, A, from_pose, sup0, to_pose):
+        if task.undo:
+            if self.undo_stack and self.undo_stack[-1]["cube"] == A:
+                self.undo_stack.pop()
+            return
+        self.undo_stack.append({"cube": A, "from": tuple(from_pose), "from_support": sup0, "to": tuple(to_pose),
+                                "task": task.describe(self.names)})
+        del self.undo_stack[:-self.UNDO_MAX]
+
     def remove_cube(self, n):
         if n in self.w.cubes:
             if self.w.cube == self.w.cubes[n]:
                 self.w.detach_cube()
             self.w.remove(self.w.cubes[n])
         self.rec.pop(n, None)
+        self.forget_moves(n)
         self.release_supports(n)
 
     def release_supports(self, n):
@@ -288,6 +324,8 @@ class TaskRunner:
             rec = self.run_task(t, i, text)
             recs.append(rec)
             ok = rec.get("outcome") == "SUCCESS"
+            if t.cube is not None and t.action in cmd.BELT_ACTIONS:
+                self.forget_moves(t.cube)                    # fed / caught: the old table pose is gone
             if not ok and t.cube is not None:
                 failed.add(t.cube)
             if on_status:
@@ -357,6 +395,7 @@ class TaskRunner:
         if on_a:
             raise TaskError("%s cube has %s on top: it cannot be picked" % (self.names[A], self.names[on_a[0]]))
         edge = self.edge
+        sup0 = self.support.get(A)                           # what the cube rests on BEFORE this task (undo needs it)
 
         # ---- perceive everything in view
         P.phase = "perceive"
@@ -388,7 +427,12 @@ class TaskRunner:
         P.show(info["img"], lines, info["dets"], T_cc)
 
         # ---- target
-        if task.action == "place":
+        if task.action == "moveto":                          # undo: back to a table pose the cube had before
+            px, py, pyaw = task.pose
+            tgt = {"x": px, "y": py, "z": self.table_z + edge / 2 + 0.002, "yaw": pyaw}
+            src_t = "undo: earlier pose (%.3f, %.3f) of the cube" % (px, py)
+            ref = None
+        elif task.action == "place":
             sx, sy, zone = self.pick_slot(task.zone, A, ests)
             tgt = {"x": sx, "y": sy, "z": self.table_z + edge / 2 + 0.002, "yaw": zone["target"]["yaw_rad"]}
             src_t = "zone %d slot (%.3f, %.3f) from workspace.yaml place_zones" % (task.zone, sx, sy)
@@ -512,13 +556,14 @@ class TaskRunner:
         up = float(Tf[2, 2])
         rec["upright"] = bool(up >= M["upright_cos"])
         tol = 1000 * float(P.ws["place_tol_m"])
-        if task.action == "place":
+        if task.action in ("place", "moveto"):
             perr = 1000 * math.hypot(Tf[0, 3] - tgt["x"], Tf[1, 3] - tgt["y"])
             yerr = math.degrees(wrap90(cube_yaw(Tf) - tgt["yaw"]))
             ok = perr < tol and rec["upright"]
             rec["outcome"] = "SUCCESS" if ok else "PLACE_FAIL"
             self.rec[A] = {"x": tgt["x"], "y": tgt["y"], "z": self.table_z + edge / 2, "yaw": tgt["yaw"],
-                           "src": "last commanded place pose (zone %d)" % task.zone, "zone": task.zone}
+                           "src": ("last commanded place pose (zone %d)" % task.zone) if task.zone else "last commanded undo pose",
+                           "zone": task.zone}
             self.support[A] = None
         else:
             Tb = w.cube_pose_true(ref)                       # TRUE support pose, scoring only
@@ -533,6 +578,8 @@ class TaskRunner:
                            "zone": self.rec.get(ref, {}).get("zone")}
             self.support[A] = ref
         rec.update(place_err_mm=perr, place_yaw_err_deg=yerr)
+        if rec["outcome"] == "SUCCESS":
+            self._record_move(task, A, (ex, ey, eyaw), sup0, (float(Tf[0, 3]), float(Tf[1, 3]), float(cube_yaw(Tf))))
         # a cube that moved other cubes (finger contact) is reported, not hidden
         for n, p0 in others0.items():
             d = float(np.linalg.norm(w.cube_pose_true(n)[:2, 3] - p0)) * 1000
@@ -543,8 +590,8 @@ class TaskRunner:
             log("  note: cube moved %.1f mm before grasp (finger contact)" % moved_pre)
         rec["moved_before_grasp_mm"] = moved_pre
         log("  %s err %.1f mm (tol %.0f)%s, upright=%s -> %s  [%.1fs]" % (
-            "place" if task.action == "place" else "stack xy", perr, tol,
-            "" if task.action == "place" else ", dz %.1f mm" % rec["stack_z_err_mm"], rec["upright"], rec["outcome"],
+            "place" if task.action in ("place", "moveto") else "stack xy", perr, tol,
+            "" if task.action in ("place", "moveto") else ", dz %.1f mm" % rec["stack_z_err_mm"], rec["upright"], rec["outcome"],
             time.time() - t0))
         P.show(info["img"], lines + ["chosen %s | grasp offset %.1f mm | err %.1f mm | %s" % (
             c.candidate_id, rec["grasp_offset_mm"], perr, rec["outcome"])], info["dets"], T_cc)

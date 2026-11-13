@@ -25,6 +25,15 @@ PANEL_CHROME_H = 52              # title + paddings inside a panel
 MIN_MAIN_AFTER_DETAILS = 470     # below this the Details panel floats over the main area instead of shrinking it
 
 
+TALK_FIXED_H = 232               # Talk panel: everything under the chat (title, chips, input, mic, switches), logical px
+CHAT_MIN_H = 120
+
+
+def chat_height(left_h_px, U):
+    """Height (logical px) of the scrolling chat inside the Talk panel."""
+    return max(CHAT_MIN_H, left_h_px / U - TALK_FIXED_H)
+
+
 def _r(x, y, w, h, U):
     return Rect(int(round(x * U)), int(round(y * U)), int(round(max(0, w) * U)), int(round(max(0, h) * U)))
 

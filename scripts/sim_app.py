@@ -18,7 +18,10 @@ Test hooks: XARM_APP_TEST=1 (set sliders, press Pick & Place, save screenshots t
 XARM_APP_VIEWPORT=1366x768 (force the control window size), XARM_APP_SCALE=1.0 (force the UI scale),
 XARM_APP_ESTOP_PHASE=place (press STOP NOW when the run reaches that phase), XARM_APP_SETTINGS=<file>,
 XARM_APP_SCENARIO=<file> (scripted run: lines `cmd <text>`, `shot <name>`, `watch <phase> <name> [steps]`, `wait <s>`,
-`waitidle`, `waitfor <python expr on self>`, `set <python stmt on self>`, `click feed|belt`, `end`).
+`waitidle`, `waitfor <python expr on self>`, `set <python stmt on self>`, `click feed|belt|yes|no|retry|skip|resetcube`, `end`;
+`cmd` returns when a plan card + ghost preview is waiting; set self.cfg['preview']=False to run typed commands at once).
+Talk (phase 3): chat + plan card (sim/ui_chat.py), ghost arm preview (sim/ghost.py), questions (sim/qa.py), failure words
+(sim/explain.py), undo stack (TaskRunner.undo_stack), beeps (sim/beep.py).
 """
 import time as _t0mod
 _T_IMPORT0 = _t0mod.perf_counter()
@@ -43,14 +46,19 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import sim_demo as sd  # noqa: E402  (adds ROOT + src/* to sys.path)
 from sim import belt_ctl as belt_ctl_mod  # noqa: E402
+from sim import beep  # noqa: E402
 from sim import belt_hints  # noqa: E402
 from sim import calib_cache as cc  # noqa: E402
 from sim import commands as cmd_mod  # noqa: E402
+from sim import explain as explain_mod  # noqa: E402
+from sim import ghost as ghost_mod  # noqa: E402
 from sim import health as health_mod  # noqa: E402
 from sim import intent as intent_mod  # noqa: E402
+from sim import qa as qa_mod  # noqa: E402
 from sim import settings as settings_mod  # noqa: E402
 from sim import tts  # noqa: E402
 from sim import ui_build  # noqa: E402
+from sim import ui_chat  # noqa: E402
 from sim import ui_layout as ul  # noqa: E402
 from sim import ui_scene  # noqa: E402
 from sim import ui_theme  # noqa: E402
@@ -200,6 +208,12 @@ class App:
         self.voice_heard = ""
         self.intent = intent_mod.IntentEngine(intent_mod.load_config())      # rules -> Ollama proposal -> fuzzy; user confirms
         self.pending = None                             # (Proposal, text, source) waiting for yes / no
+        self.chat = None                                # ui_chat.Chat (created in build_ui)
+        self.card, self.fail, self.run_card = None, None, None       # inline chat cards: plan / failure / running list
+        self.card_keep = []                             # tick box states of the plan card (True = do this step)
+        self.ghost, self.pv, self.replan, self.preview_busy = None, None, False, False
+        self.ghost_t0, self.t_ghost = 0.0, 0.0
+        self.last_fail, self.last_cmd_ok = None, None   # last failed command (for "why did it fail?", Retry / Skip / Reset cube)
         self.think_q = collections.deque()              # (Proposal, text, source) from the understanding worker thread
         self.thinking = 0                               # running worker threads
         self.brain = ("", AMBER)                        # status line text, colour
@@ -269,6 +283,10 @@ class App:
         self.voice.start_loading()                          # background thread: the UI never blocks on the model
         if os.environ.get("XARM_APP_TEST"):
             tts.enabled = False                             # silent test runs
+            beep.enabled = False
+        else:
+            tts.enabled = bool(self.cfg["voice"]["speak_replies"]) and tts.available()
+            beep.enabled = bool(self.cfg["beep"])
         self.start_brain_check()
         self.start_health_check()
         self.applied = {}
@@ -343,6 +361,9 @@ class App:
         self.update_chips()
         self.update_scene(now)
         self.update_health(now)
+        self.update_ghost(now)
+        if self.chat is not None:
+            self.chat.tick()
         self._val("t_report", self.report_msg)
         vw, vh = dpg.get_viewport_client_width(), dpg.get_viewport_client_height()
         if (vw, vh, self.f, self.details_open) != self.layout_key:
@@ -439,6 +460,7 @@ class App:
         dpg.set_global_font_scale(16.0 * self.U / FONT_RASTER)
         self.theme = ui_theme.make_theme(dpg, self.pal, self.scu, self.cfg["high_contrast"])
         dpg.bind_theme(self.theme)
+        self.chat_th = ui_chat.make_themes(dpg, self.pal, self.scu)
         P = self.pal
 
         def mk(base, hover, active, text=(255, 255, 255), r=8):
@@ -466,6 +488,9 @@ class App:
             dpg.add_raw_texture(CAM_W, CAM_H, flat, format=dpg.mvFormat_Float_rgba, tag="tex_cam")
         self._flat = flat
         ui_build.build_all(self)
+        self.chat = ui_chat.Chat(self, dpg)
+        self.chat.msg("robot", "Hi. Type or say a command, or ask me something (try 'what can you do?'). "
+                               "Before the arm moves I show a plan and a ghost arm, and wait for your Yes.")
         with dpg.item_handler_registry(tag="mic_handlers"):
             dpg.add_item_activated_handler(callback=lambda: self.mic_press("button"))
             dpg.add_item_deactivated_handler(callback=lambda: self.mic_release("button"))
@@ -497,6 +522,14 @@ class App:
         self.theme = ui_theme.make_theme(dpg, self.pal, self.scu, self.cfg["high_contrast"])
         dpg.bind_theme(self.theme)
         dpg.delete_item(old)
+        old_c = self.chat_th
+        self.chat_th = ui_chat.make_themes(dpg, self.pal, self.scu)
+        dpg.bind_item_theme("chat_win", self.chat_th["chat"])
+        for card, th in ((self.card, "card"), (self.fail, "card_fail"), (self.run_card, "card_run")):
+            if card and dpg.does_item_exist(card["card"]):
+                dpg.bind_item_theme(card["card"], self.chat_th[th])
+        for t in old_c.values():
+            dpg.delete_item(t)
 
     def relayout(self, vw, vh):
         if vw < 600 or vh < 400:                          # minimised
@@ -508,6 +541,7 @@ class App:
             self.rebuild_theme()
         ui_build.apply_layout(self, vw, vh)
         self.painter.rebuild(self.map_size[0], self.map_size[1], self.pal)
+        self.painter.paint_hint(self.painter.hint)
         self._ui_cache = {k: v for k, v in self._ui_cache.items() if k[0] != "p"}
         dpg.configure_item("b_details", label="Hide details" if self.details_open else "Show details")
 
@@ -573,6 +607,31 @@ class App:
         tts.enabled = bool(app_data)
         self.cfg["voice"]["speak_replies"] = bool(app_data)
         self.save_cfg()
+
+    def on_beep_opt(self, sender, app_data):
+        beep.enabled = bool(app_data) and not os.environ.get("XARM_APP_TEST")
+        self.cfg["beep"] = bool(app_data)
+        self.save_cfg()
+        if app_data:
+            beep.beep("start")
+
+    def on_preview_opt(self, sender, app_data):
+        self.cfg["preview"] = bool(app_data)
+        self.save_cfg()
+
+    def on_retry_opt(self, sender, app_data):
+        self.cfg["auto_retry"] = bool(app_data)
+        self.save_cfg()
+
+    def on_card_tick(self, sender, app_data, user_data):
+        """A step tick box of the plan card (dpg thread: flags only). Unticked = leave the step out; the ghost is re-planned."""
+        i = int(user_data)
+        if 0 <= i < len(self.card_keep):
+            self.card_keep[i] = bool(app_data)
+            self.replan = True
+
+    def on_card_btn(self, sender, app_data, user_data):
+        self.req.append(("card", user_data))
 
     def on_example(self, sender, app_data, user_data):
         dpg.set_value("cmd_in", user_data)
@@ -640,6 +699,8 @@ class App:
             self.req.append(("run_text",))
         elif k in ("y", "n") and self.pending is not None:
             self.req.append(("confirm", "yes" if k == "y" else "no"))
+        elif k in ("y", "n") and self.fail is not None:                  # failure card: Y = Retry, N = Skip
+            self.req.append(("card", "retry" if k == "y" else "skip"))
         elif k == "r":
             self.req.append("reset")
 
@@ -653,10 +714,13 @@ class App:
                     self.cfg["text_scale"] = new
                     self.save_cfg()
                     self.layout_key = None
+            elif r[0] == "note":
+                self.chat_say("robot", r[1], "amber")
             elif r[0] == "contrast":
                 self.cfg["high_contrast"] = not self.cfg["high_contrast"]
                 self.pal = ui_theme.palette(self.cfg["high_contrast"])
                 self.rebuild_theme()
+                self.roles[:] = [(i, r_) for i, r_ in self.roles if dpg.does_item_exist(i)]
                 for item, role in self.roles:
                     dpg.configure_item(item, color=self.pal[role])
                 self.save_cfg()
@@ -694,6 +758,7 @@ class App:
         if self.calibrated():
             self.set_status("Ready")
         self.last_msg = (("Stopped. Queue cleared, belt and auto modes off. Ready." if auto else "Stopped. Queue cleared. Ready."), AMBER)
+        self.chat_say("robot", self.last_msg[0], "amber")
         self.tee("[stop] STOP NOW (idle): queue cleared")
 
     def after_estop(self):
@@ -726,6 +791,8 @@ class App:
         self.set_busy(False)
         self.set_status("Ready")
         self.last_msg = ("STOPPED. Arm halted, queue cleared, belt and auto modes off. Ready.", AMBER)
+        self.run_card = None
+        self.chat_say("robot", "Stopped. The arm halted where it was, the queue is cleared and the belt and auto modes are off.", "amber")
         self.tee("[stop] STOP NOW: motion aborted, queue cleared")
         self.test_result = "STOPPED"
 
@@ -1329,6 +1396,10 @@ class App:
             elif r[0] == "feed":
                 if self.calibrated() and self.calib["state"] != "running":
                     self.do_feed(*r[1:])
+            elif r[0] == "card":
+                self.card_action(r[1])
+            elif r[0] == "retry":
+                self.do_retry(auto=True)
             elif r[0] == "scn":
                 self.scn_action(r[1:])
             return
@@ -1428,7 +1499,10 @@ class App:
 
     # ------------------------------------------------------------ commands (text now, voice later)
     def on_cmd_enter(self):
-        self.submit_command(dpg.get_value("cmd_in"), "text")
+        if self.busy:
+            self.ui_req.append(("note", "The arm is busy. Wait for it to finish, or press STOP NOW."))
+        else:
+            self.req.append(("run_text",))
 
     def on_stop(self):
         self.cmd_stop = True
@@ -1457,30 +1531,111 @@ class App:
         if text:
             tts.speak(text)
 
+    # ------------------------------------------------------------ chat helpers
+    def chat_say(self, who, text, role=None):
+        if self.chat is not None:
+            self.chat.msg(who, text, role)
+
+    def reply(self, text, role=None, speak=True):
+        """Robot message in the chat (+ spoken when 'Speak' is on)."""
+        self.chat_say("robot", text, role)
+        if speak:
+            self.say(text)
+
+    @staticmethod
+    def task_row(t, names):
+        d = t.describe(names)
+        return ("Undo: " + d) if t.undo else d
+
+    def qa_snapshot(self):
+        """Plain data for sim/qa.py: where every cube is (place words), what is on the belt."""
+        w = self.w
+        poses = {}
+        try:
+            for n in list(w.cubes):
+                T = w.cube_pose_true(n)
+                poses[n] = (float(T[0, 3]), float(T[1, 3]), float(T[2, 3]))
+        except pb.error:
+            poses = {}
+        att = None
+        if w.cube_attached is not None:
+            att = next((n for n, body in w.cubes.items() if body == w.cube), None)
+        bcfg = self.belt.cfg if self.belt is not None else None
+        where, xy = {}, {}
+        for n in self.names:
+            if n not in poses:
+                where[n] = None
+                continue
+            x, y, z = poses[n]
+            others = [(k, p[0], p[1], p[2]) for k, p in poses.items() if k != n]
+            where[n] = ui_scene.where(x, y, z, self.P.edge, self.P.table_z, self.P.ws, bcfg, others, n == att, self.names)
+            xy[n] = (1000 * x, 1000 * y)
+        b = self.belt
+        belt = {"present": b is not None, "running": bool(b and b.running), "speed_cm_s": 100.0 * (b.speed if b else 0.0),
+                "cubes": [n for n in self.names if where.get(n) == "on the belt"]}
+        return {"names": dict(self.names), "where": where, "xy_mm": xy, "belt": belt}
+
+    def explain_last(self):
+        f = self.last_fail
+        if f is None:
+            return "Nothing has failed yet." if self.last_cmd_ok is None else "The last command worked, so there is nothing to explain."
+        i, t, rec = f["failed"][0]
+        e = explain_mod.explain(rec.get("outcome"), rec.get("detail"), self.names.get(t.cube, ""))
+        return "Step %d (%s) failed. %s" % (i + 1, t.describe(self.names), e.text())
+
+    def answer_question(self, it):
+        """Questions never move the arm. explain / undo need app state, the rest is sim/qa.py."""
+        self.tee("[question] %s" % it.kind)
+        if it.kind == "undo":
+            return self.start_undo()
+        text = self.explain_last() if it.kind == "explain" else qa_mod.answer(it, self.qa_snapshot())
+        self.reply(text)
+
+    def start_undo(self):
+        t = self.R.undo_task()
+        if t is None:
+            return self.reply("There is nothing to undo yet.")
+        desc = t.describe(self.names)
+        prop = intent_mod.Proposal([t], "1) " + desc, "Undo the last move?", "undo", [], True)
+        self.show_proposal(prop, "undo", "text")
+
+    # ------------------------------------------------------------ commands: understand -> plan card (+ ghost) -> run
     def submit_command(self, text, source="text"):
-        """Entry point for typed AND spoken commands. While a proposal waits for confirmation a yes / no reply answers it;
-        anything else is a new command. Understanding (rules, then the optional local LLM) runs in a worker thread; the
-        result comes back through poll_think(). Nothing moves until the tasks are queued (typed + fully understood by
-        the rules, or confirmed)."""
+        """Entry point for typed AND spoken commands. Questions ('where is red?', 'why did it fail?', 'undo') are answered first
+        and never move the arm. While a plan card waits, a yes / no reply answers it; anything else is a new command.
+        Understanding (rules, then the optional local LLM) runs in a worker thread; the result comes back through poll_think().
+        Nothing moves until the tasks are queued: after Yes on the plan card, or at once for a typed command the rules fully
+        understood when 'Preview' is off (and for commands that move no arm: belt, reset, feed)."""
         text = (text or "").strip()
         if self.pending is not None:
             r = intent_mod.classify_reply(text)
             if r == "yes":
                 self.tee("[command/%s] %r -> confirmed" % (source, text))
+                self.chat_say("you", "Yes")
                 self.confirm_pending()
                 return True
             if r == "no":
                 self.tee("[command/%s] %r -> cancelled" % (source, text))
-                self.cancel_pending("OK, cancelled")
+                self.chat_say("you", "No")
+                self.cancel_pending("OK, cancelled.")
                 return False
+            it = qa_mod.classify(text, self.names)
+            if it is not None and it.kind != "undo":                # a question does not replace the plan
+                self.chat_say("you", text)
+                dpg.set_value("cmd_in", "")
+                self.answer_question(it)
+                return True
             self.clear_pending()                                  # a new / corrected command replaces the old proposal
         if not text:
             return False
-        if source != "text":
-            dpg.set_value("cmd_in", text)
-        self.show_parse(cmd_mod.ParseResult())
+        self.chat_say("you", text)
+        dpg.set_value("cmd_in", "")
+        self.drop_fail_card()
+        it = qa_mod.classify(text, self.names)
+        if it is not None:
+            self.answer_question(it)
+            return True
         self.thinking += 1
-        dpg.configure_item("cmd_think", show=True)
         ctx = self.intent_context()
 
         def work():
@@ -1496,7 +1651,6 @@ class App:
         while self.think_q:
             prop, text, source = self.think_q.popleft()
             self.thinking = max(0, self.thinking - 1)
-            dpg.configure_item("cmd_think", show=self.thinking > 0)
             self.tee("[command/%s] %r -> %s [%s]%s%s" % (
                 source, text, prop.echo or "-", prop.source, ("  SAY: " + prop.say) if prop.say else "",
                 ("  ERRORS: " + "; ".join(prop.errors)) if prop.errors else ""))
@@ -1505,51 +1659,208 @@ class App:
             if self.thinking > 0:
                 continue                                          # a newer command is already being understood
             if not prop.ok:
-                self.show_parse(cmd_mod.ParseResult(errors=prop.errors or ([] if prop.say else ["did not understand '%s'" % text])))
                 if prop.say:
-                    dpg.set_value("cmd_echo", prop.say)
-                    dpg.configure_item("cmd_echo", show=True)
-                    self.say(prop.say)
+                    self.reply(prop.say)
+                errs = prop.errors or ([] if prop.say else ["did not understand '%s'" % text])
+                for e in errs:
+                    self.chat_say("robot", e[:1].upper() + e[1:] if e[:1].islower() else e, "red")
+                if errs and not prop.say and any("understand" in e for e in errs):
+                    self.chat_say("robot", "Try 'what can you do?' to see what I know.", "muted")
                 if self.test and prop.errors and self.scn is None:
                     self.test_result = "NOPARSE"
                 continue
-            if prop.needs_confirm:
-                self.pending = (prop, text, source)
-                self.show_parse(cmd_mod.ParseResult())
-                tag = {"ollama": "  [AI guess]", "fuzzy": "  [spelling fix]"}.get(prop.source, "")
-                dpg.set_value("confirm_q", prop.question + tag + "\nSay or press Yes / No.")
-                dpg.configure_item("confirm_box", show=True)
-                self.say(prop.question)
+            if prop.needs_confirm or (self.cfg["preview"] and self.calibrated() and ghost_mod.needs_preview(prop.tasks)):
+                self.show_proposal(prop, text, source)
                 continue
-            self.show_parse(cmd_mod.ParseResult(tasks=prop.tasks, echo=prop.echo))
-            self.queue_tasks(prop.tasks, text, source)
+            self.start_run(prop.tasks, text, source)
+
+    def show_proposal(self, prop, text, source):
+        """Plan card in the chat (tick boxes, Yes / No) and the ghost arm preview in the 3D window."""
+        self.drop_fail_card()
+        self.clear_pending()
+        prop.question = prop.question or "Here is my plan. Shall I do it?"
+        self.pending = (prop, text, source)
+        tag = {"ollama": "  [AI guess]", "fuzzy": "  [spelling fix]"}.get(prop.source, "")
+        rows = [self.task_row(t, self.names) for t in prop.tasks]
+        self.card = self.chat.confirm_card(prop.question + tag, rows)
+        self.card_keep = [True] * len(rows)
+        self.say(prop.question)
+        self.replan = bool(self.cfg["preview"]) and ghost_mod.needs_preview(prop.tasks) and self.calibrated()
+        if not self.replan:
+            self.chat.set_card_note(self.card, "", "muted")
 
     def clear_pending(self):
         self.pending = None
-        dpg.configure_item("confirm_box", show=False)
+        self.end_ghost()
+        if self.card is not None:
+            self.chat.drop(self.card["card"])
+            self.card = None
+        self.card_keep = []
+        self.replan = False
 
-    def cancel_pending(self, msg="OK, cancelled"):
+    def cancel_pending(self, msg="OK, cancelled."):
         self.clear_pending()
-        self.show_parse(cmd_mod.ParseResult())
-        dpg.set_value("cmd_echo", msg)
-        dpg.configure_item("cmd_echo", show=True)
-        self.say(msg)
+        self.reply(msg)
 
     def confirm_pending(self):
         prop, text, source = self.pending
+        keep = list(self.card_keep) if len(self.card_keep) == len(prop.tasks) else [True] * len(prop.tasks)
+        tasks = [t for t, k in zip(prop.tasks, keep) if k]
+        if not tasks:
+            return self.cancel_pending("Every step was unticked, so I did nothing.")
+        if len(tasks) != len(prop.tasks):                          # the user removed steps: same checks as for a new command
+            res = cmd_mod.finalize(list(tasks), self.names, tuple(self.R.zone_numbers), set(self.R.in_scene()))
+            if res.errors:
+                for e in res.errors:
+                    self.chat_say("robot", "That plan does not work without the removed step: " + e, "red")
+                return
+            tasks = res.tasks
         self.clear_pending()
-        self.show_parse(cmd_mod.ParseResult(tasks=prop.tasks, echo=prop.echo))
-        self.queue_tasks(prop.tasks, text, source)
+        self.reply("OK, running %d step%s." % (len(tasks), "" if len(tasks) == 1 else "s"), speak=False)
+        self.start_run(tasks, text, source)
+
+    def start_run(self, tasks, text, source):
+        self.queue_tasks(tasks, text, source)
 
     def queue_tasks(self, tasks, text, source):
         if self.busy or not self.calibrated() or self.calib["state"] == "running":
-            dpg.set_value("cmd_err", "Cannot start yet: wait for the arm to finish, or for the calibration.")
-            dpg.configure_item("cmd_err", show=True)
+            self.chat_say("robot", "I cannot start yet: wait for the arm to finish, or for the calibration.", "amber")
             return False
         self.task_rows = [[t.describe(self.names), "queued", ""] for t in tasks]
+        self.run_card = None if source == "auto" else self.chat.run_card()
         self.refresh_tasks()
         self.req.append(("cmd", tasks, text, source))
         return True
+
+    # ------------------------------------------------------------ ghost preview
+    def run_preview(self):
+        """Plan the ghost motion for the plan card (main thread; IK calls keep the window alive through pump())."""
+        self.replan = False
+        if self.pending is None or self.card is None or self.busy:
+            return
+        token, prop = self.pending, self.pending[0]
+        keep = self.card_keep if len(self.card_keep) == len(prop.tasks) else [True] * len(prop.tasks)
+        tasks = [t for t, k in zip(prop.tasks, keep) if k]
+        nums = [i + 1 for i, k in enumerate(keep) if k]
+        self.end_ghost()
+        self.chat.set_card_note(self.card, "Checking the motion ...", "muted")
+        self.preview_busy = True
+        t0 = time.perf_counter()
+        pv = None
+        try:
+            pv = ghost_mod.plan_preview(self.R, tasks, pump=self.pump, numbers=nums)
+        except (sd.UserStop, pb.error):
+            raise
+        except Exception as e:                                       # noqa: BLE001  (the preview must never block the real run)
+            self.tee("[preview] failed %s: %s" % (type(e).__name__, e))
+        finally:
+            self.preview_busy = False
+        if self.pending is not token or self.card is None:           # answered / replaced while planning
+            return
+        self.tee("[preview] planned in %.1f s: %s" % (time.perf_counter() - t0, "ok" if pv is not None and pv.ok else "no motion"))
+        lines = []
+        if pv is not None and pv.ok:
+            self.pv = pv
+            self.ghost = ghost_mod.GhostArm(self.w)
+            self.ghost_t0 = time.perf_counter()
+            lines.append("Ghost preview: watch the see-through arm in the 3D window (blue path on the map).")
+        else:
+            lines.append("No motion preview for this plan.")
+        if pv is not None:
+            lines += pv.warnings + pv.notes
+        if pv is not None and pv.warnings and dpg.does_item_exist(self.card["yes"]):
+            dpg.configure_item(self.card["yes"], label="Yes, try anyway  (Y)")           # a warned plan gets no silent confidence
+        self.chat.set_card_note(self.card, "\n".join(lines), "amber" if (pv is not None and pv.warnings) or pv is None else "muted")
+
+    def update_ghost(self, now):
+        if self.ghost is None or self.pv is None or self.busy or now - self.t_ghost < 0.03:
+            return
+        self.t_ghost = now
+        out = self.pv.pose_at((now - self.ghost_t0) * max(0.25, self.w.speed))
+        if out is None:
+            return
+        q, g, xy = out
+        try:
+            self.ghost.set(q, g)
+        except pb.error:
+            self.ghost = None
+            return
+        if self.painter is not None:
+            self.painter.paint_hint({"marks": self.pv.marks, "tcp": xy})
+
+    def end_ghost(self):
+        """Remove the ghost arm and the path hint (Yes / No / new command / STOP NOW)."""
+        if self.ghost is not None:
+            self.ghost.remove()
+        self.ghost, self.pv = None, None
+        if getattr(self, "painter", None) is not None:
+            self.painter.paint_hint(None)
+
+    # ------------------------------------------------------------ failure card (Retry / Skip / Reset cube)
+    def drop_fail_card(self):
+        if self.fail is not None:
+            self.chat.drop(self.fail["card"])
+            self.fail = None
+
+    def card_action(self, a):
+        if a in ("yes", "no"):
+            if self.pending is not None:
+                self.submit_command(a, "text")
+        elif a == "retry":
+            self.do_retry()
+        elif a == "skip":
+            if self.fail is not None:
+                self.drop_fail_card()
+                self.chat_say("you", "Skip")
+                self.reply("OK, skipped. Nothing else was changed.", speak=False)
+        elif a == "resetcube":
+            f = self.last_fail
+            if self.fail is not None and f:
+                cubes = sorted({t.cube for _, t, _ in f["failed"] if t.cube})
+                self.drop_fail_card()
+                self.chat_say("you", "Reset cube")
+                if cubes:
+                    self.queue_reset(cubes)
+
+    def do_retry(self, auto=False):
+        f = self.last_fail
+        if not f or not f["retry"]:
+            return
+        self.drop_fail_card()
+        if not auto:
+            self.chat_say("you", "Retry")
+        self.reply("Looking again and re-planning %d step%s ..." % (len(f["retry"]), "" if len(f["retry"]) == 1 else "s"), speak=False)
+        self.queue_tasks(f["retry"], f["text"], "retry")
+
+    def finish_command(self, tasks, recs, text, source, ok, n_ok, dt):
+        """Chat summary of a command + failure card (or one automatic retry)."""
+        stopped = self.cmd_stop
+        failed = [(i, tasks[i], r) for i, r in enumerate(recs) if r.get("outcome") not in ("SUCCESS", "SKIPPED")]
+        if ok:
+            self.last_fail, self.last_cmd_ok = None, True
+            if source != "auto":
+                self.reply("Done. %d of %d step%s worked (%.1f s)." % (n_ok, len(tasks), "" if len(tasks) == 1 else "s", dt), "green", speak=False)
+            return
+        self.last_cmd_ok = False
+        if stopped and not failed:
+            self.reply("Stopped after the current step. %d of %d done." % (n_ok, len(tasks)), "amber", speak=False)
+            return
+        remaining = [t for j, t in enumerate(tasks) if j >= len(recs) or recs[j].get("outcome") != "SUCCESS"]
+        if not failed:                                               # nothing to explain (e.g. an exception ended the run)
+            self.reply("The command ended early. %d of %d done. See Details > Log." % (n_ok, len(tasks)), "red", speak=False)
+            return
+        self.last_fail = {"failed": failed, "retry": remaining, "text": text, "source": source}
+        i, t, rec = failed[0]
+        e = explain_mod.explain(rec.get("outcome"), rec.get("detail"), self.names.get(t.cube, ""))
+        if self.cfg["auto_retry"] and source not in ("retry", "auto") and e.retry_helps and not stopped:
+            self.reply("Step %d failed. %s Trying once more by myself." % (i + 1, e.summary), "amber", speak=False)
+            self.req.append(("retry",))
+            return
+        extra = len(failed) - 1
+        head = "Step %d failed: %s" % (i + 1, t.describe(self.names))
+        body = e.text() + (("  (%d more step%s also failed.)" % (extra, "" if extra == 1 else "s")) if extra else "")
+        self.fail = self.chat.fail_card(head, body, can_reset=any(tt.cube for _, tt, _ in failed))
+        self.say("Step %d failed. %s" % (i + 1, e.summary))
 
     # ------------------------------------------------------------ voice (push-to-talk)
     def _cfg(self, tag, **kw):
@@ -1576,6 +1887,7 @@ class App:
             return                                         # typing a space in the text box
         if self.voice.start_recording():
             self.voice_state, self.mic_src = "listening", src
+            beep.beep("start")
             self.tee("[voice] listening (%s) ..." % src)
 
     def mic_release(self, src):
@@ -1585,6 +1897,7 @@ class App:
 
     def finish_recording(self, audio):
         """audio (float32 mono 16 kHz) -> worker-thread transcription; the result comes back through self.voice_q."""
+        beep.beep("end")
         if len(audio) < 0.3 * 16000:
             self.voice_state = "idle"
             self.voice_heard = "Too short - hold the button while you speak"
@@ -1645,20 +1958,13 @@ class App:
         self._cfg("v_heard", show=bool(self.voice_heard))
 
     def show_parse(self, res):
-        dpg.set_value("cmd_echo", ("Understood: " + res.echo) if res.echo else "")
-        dpg.set_value("cmd_err", "\n".join(res.errors))
-        dpg.configure_item("cmd_err", show=bool(res.errors))
-        dpg.configure_item("cmd_echo", show=bool(res.echo))
+        """Parser errors go to the chat (the echo is on the plan / run card)."""
+        for e in res.errors:
+            self.chat_say("robot", e, "red")
 
     def refresh_tasks(self):
-        dpg.configure_item("t_empty", show=not self.task_rows)
-        dpg.delete_item("t_task", children_only=True, slot=1)
-        for i, (txt, st, err) in enumerate(self.task_rows, 1):
-            with dpg.table_row(parent="t_task"):
-                dpg.add_text(str(i), color=MUTED)
-                dpg.add_text(txt, wrap=sc(190))
-                dpg.add_text(st, color=self.tok(TASK_COL.get(st, TEXT)))
-                dpg.add_text(err, color=MUTED)
+        if self.chat is not None and self.run_card is not None:
+            self.chat.update_run(self.run_card, self.task_rows)
 
     def do_command(self, tasks, text, source="text"):
         self.set_busy(True)
@@ -1666,6 +1972,7 @@ class App:
         self.last_msg = None
         self.run_i, self.run_n = 0, len(tasks)
         self.cmd_stop = False
+        self.last_fail = None
         dpg.configure_item("b_stop", enabled=True)
         self.step_n, self.run_t0 = 0, time.perf_counter()
 
@@ -1710,12 +2017,14 @@ class App:
         ok = bool(recs) and all(r.get("outcome") == "SUCCESS" for r in recs) and len(recs) == len(tasks)
         n_ok = sum(r.get("outcome") == "SUCCESS" for r in recs)
         dt_cmd = time.perf_counter() - self.run_t0
-        self.last_msg = (("Done - %d/%d tasks OK (%.1f s)" % (n_ok, len(tasks), dt_cmd)) if ok else
-                         ("Stopped after the current task - %d/%d done" % (n_ok, len(tasks)) if self.cmd_stop else
-                          "Failed - %d of %d tasks done. Open Details > Log to see why." % (n_ok, len(tasks))), GREEN if ok else (AMBER if self.cmd_stop else RED))
+        self.last_msg = (("Done - %d of %d steps OK (%.1f s)" % (n_ok, len(tasks), dt_cmd)) if ok else
+                         ("Stopped after the current step - %d of %d done" % (n_ok, len(tasks)) if self.cmd_stop else
+                          "Failed - %d of %d steps done. The chat says why." % (n_ok, len(tasks))), GREEN if ok else (AMBER if self.cmd_stop else RED))
         self.sync_belt_cfg()
         self.tee("[command] done: %d/%d tasks SUCCESS (%.1f s)" % (
             sum(r.get("outcome") == "SUCCESS" for r in recs), len(tasks), time.perf_counter() - self.run_t0))
+        self.run_card = None
+        self.finish_command(tasks, recs, text, source, ok, n_ok, dt_cmd)
         self.set_busy(False)
         self.set_status("Done" if ok else "Failed")
         self.test_result = "SUCCESS" if ok else "FAIL"
@@ -1914,6 +2223,8 @@ class App:
             self.on_feed()
         elif a[0] == "belt":
             self.on_belt_toggle()
+        elif a[0] in ("yes", "no", "retry", "skip", "resetcube"):       # the plan / failure card buttons
+            self.card_action(a[0])
 
     def scenario_tick(self, now):
         if self.scn is None:
@@ -1927,8 +2238,10 @@ class App:
             self.tee(traceback.format_exc())
             self.test_result, self.test_stage = "FAIL", 4
 
-    def scn_settled(self):
-        return not (self.busy or self.req or self.thinking or self.pending is not None or self.think_q or self.ui_req)
+    def scn_settled(self, card_ok=False):
+        """Nothing running / queued. card_ok: a plan card waiting for Yes / No (with its ghost preview ready) counts as settled."""
+        return not (self.busy or self.req or self.thinking or (self.pending is not None and not card_ok) or self.think_q or self.ui_req
+                    or self.preview_busy or self.replan)
 
     def scenario_gen(self, path):
         with open(path, encoding="utf-8") as f:
@@ -1949,7 +2262,7 @@ class App:
                 self.submit_command(arg, "text")
                 t0 = time.perf_counter()
                 yield
-                while not self.scn_settled():
+                while not self.scn_settled(card_ok=True):
                     yield
                 self.tee("[scn] result: %s" % (self.last_msg[0] if self.last_msg else "-"))
             elif op == "shot":
@@ -2003,6 +2316,8 @@ class App:
                         self.handle(self.req.popleft())
                     except EmergencyStop:
                         self.after_estop()
+                if self.replan and not self.busy and self.pending is not None and not self.preview_busy:
+                    self.run_preview()
                 if not self.busy:
                     self.belt_sched(now)
                 if not self.busy:

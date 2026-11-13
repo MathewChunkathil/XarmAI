@@ -21,14 +21,18 @@ HELP_TEXT = (
     "  SPACE   hold to talk (release to send)\n"
     "  ESC     STOP NOW - halts the arm at once\n"
     "  Enter   run the typed command\n"
-    "  Y / N   answer the 'Did you mean ...?' card\n"
+    "  Y / N   answer the plan card (Yes / No)\n"
     "  R       reset all cubes to their start spots\n"
     "  ?       this help\n"
     "\n"
     "TALK\n"
     "  Type or say: put the green cube in zone 2, stack red on blue,\n"
-    "  start the conveyor, reset the cubes. Spoken commands are always\n"
-    "  confirmed first (Yes / No or Y / N).\n"
+    "  start the conveyor, reset the cubes. Before the arm moves, a card\n"
+    "  shows the plan and a see-through ghost arm plays it in the 3D\n"
+    "  window. Untick a step to leave it out, then Yes / No (Y / N).\n"
+    "  Ask: where is the red cube? / what is on the belt? / what can you do?\n"
+    "  why did it fail?   undo (moves the last cube back, with a card).\n"
+    "  A failed step gets a card: Retry / Skip / Reset cube.\n"
     "\n"
     "CONVEYOR (every control also works by voice)\n"
     "  start the belt / slow the belt down / set belt speed to 4\n"
@@ -119,56 +123,43 @@ def _chips(app, dpg):
 
 
 def _talk(app, dpg):
+    import sim.tts as tts
     with panel(app, dpg, "p_talk"):
         title(app, dpg, "Talk")
-        dpg.add_input_text(tag="cmd_in", hint="place the green cube in zone 1 and stack red on green", width=-1,
-                           on_enter=True, callback=app.on_cmd_enter)
+        dpg.add_child_window(tag="chat_win", width=-1, height=200, border=True)         # you / robot messages + cards (sim/ui_chat.py)
+        dpg.bind_item_theme("chat_win", app.chat_th["chat"])
+        size(app, "chat_win", -1, lambda L: ul.chat_height(L["left"].h, app.U))
+        ex = (("Red to 1", "put the red cube in zone 1"), ("Stack red", "stack red on green"),
+              ("All to 3", "put all cubes in zone 3"), ("Reset", "reset the cubes"),
+              ("Belt on", "start the conveyor"), ("Where red?", "where is the red cube?"))
+        for row in range(0, len(ex), 3):                      # example chips: a click fills the text box (hover shows the full text)
+            with dpg.group(horizontal=True):
+                for k, (lab, cmdtxt) in enumerate(ex[row:row + 3]):
+                    tg = "ex_%d" % (row + k)
+                    btn(app, dpg, lab, tg, app.on_example, lambda L: (L["left"].w / app.U - 24 - 16) / 3, 26, app.th["ghost"], user=cmdtxt)
+                    with dpg.tooltip(tg):
+                        dpg.add_text("Fills the box with: " + cmdtxt)
         with dpg.group(horizontal=True):
-            btn(app, dpg, "Run", "b_run", lambda: app.submit_command(dpg.get_value("cmd_in"), "text"), 64, 30, app.th["primary"])
-            btn(app, dpg, "Stop after this task", "b_stop", app.on_stop, -1, 30, app.th["ghost"], enabled=False)
+            dpg.add_input_text(tag="cmd_in", hint="type a command or a question", width=100, on_enter=True, callback=app.on_cmd_enter)
+            size(app, "cmd_in", lambda L: L["left"].w / app.U - 24 - 64 - 8, None)
+            btn(app, dpg, "Run", "b_run", lambda: app.req.append(("run_text",)), 64, 26, app.th["primary"])
         with dpg.group(horizontal=True):
-            btn(app, dpg, MIC_IDLE, "b_mic", None, lambda L: 0.60 * L["left"].w / app.U - 20, 30, app.th["ghost"], enabled=False)
+            btn(app, dpg, MIC_IDLE, "b_mic", None, lambda L: 0.55 * L["left"].w / app.U - 20, 28, app.th["ghost"], enabled=False)
             if app.emoji_font:
                 dpg.bind_item_font("b_mic", app.emoji_font)
             with dpg.tooltip("b_mic"):
                 dpg.add_text("Voice: loading...", tag="mic_tip")
-            import sim.tts as tts
+            btn(app, dpg, "Stop after task", "b_stop", app.on_stop, -1, 28, app.th["ghost"], enabled=False)
+        dpg.add_progress_bar(tag="v_level", width=-1, height=16, default_value=0.0, overlay="Voice: loading...")
+        size(app, "v_level", -1, 16)
+        text(app, dpg, "", "soft", tag="v_heard", wrap=0, show=False)
+        text(app, dpg, "", "muted", tag="brain_line", show=False)
+        with dpg.group(horizontal=True):
             dpg.add_checkbox(label="Speak", tag="ck_speak", default_value=app.cfg["voice"]["speak_replies"] and tts.available(),
                              callback=app.on_speak)
-        dpg.add_progress_bar(tag="v_level", width=-1, height=18, default_value=0.0, overlay="Voice: loading...")
-        size(app, "v_level", -1, 18)
-        text(app, dpg, "", "soft", tag="v_heard", wrap=0, show=False)
-        text(app, dpg, "Brain: checking ...", "muted", tag="brain_line", wrap=0)
-        text(app, dpg, "Thinking ...", "amber", tag="cmd_think", show=False)
-        with dpg.group(tag="confirm_box", show=False):
-            text(app, dpg, "", "amber", tag="confirm_q", wrap=0)
-            with dpg.group(horizontal=True):
-                btn(app, dpg, "Yes, do it  (Y)", "b_yes", lambda: app.submit_command("yes", "text"),
-                    lambda L: L["left"].w / app.U / 2 - 24, 30, app.th["primary"])
-                btn(app, dpg, "No  (N)", "b_no", lambda: app.submit_command("no", "text"), -1, 30, app.th["ghost"])
-        text(app, dpg, "", "soft", tag="cmd_echo", wrap=0)
-        text(app, dpg, "", "red", tag="cmd_err", wrap=0, show=False)
-        text(app, dpg, "TRY (click, then Enter)", "muted")
-        ex = (("Red to zone 1", "put the red cube in zone 1"), ("Stack red on green", "stack red on green"),
-              ("All cubes to zone 3", "put all cubes in zone 3"), ("Reset the cubes", "reset the cubes"),
-              ("Start the belt", "start the conveyor"), ("Go home", "home"))
-        for row in range(0, len(ex), 2):
-            with dpg.group(horizontal=True):
-                for k, (lab, cmdtxt) in enumerate(ex[row:row + 2]):
-                    tg = "ex_%d" % (row + k)
-                    btn(app, dpg, lab, tg, app.on_example, (lambda L: L["left"].w / app.U / 2 - 22) if k == 0 else -1, 28,
-                        app.th["ghost"], user=cmdtxt)
-        with dpg.group(horizontal=True):
-            btn(app, dpg, "Pick & Place", "b_pick", lambda: app.req.append("pick"), 104, 30, app.th["primary"])
-            text(app, dpg, "selected cube to zone", "muted")
-            dpg.add_combo(("1", "2", "3"), default_value="1", tag="cb_zone", width=48)
-            size(app, "cb_zone", 48, None)
-        text(app, dpg, "No tasks yet. Type or say a command, or click an example above.", "muted", tag="t_empty", wrap=0)
-        with dpg.child_window(width=-1, height=-1, border=False, tag="c_tasks"):
-            with dpg.table(tag="t_task", header_row=True, row_background=True, borders_innerH=True,
-                           policy=dpg.mvTable_SizingStretchProp, scrollY=True, height=-1):
-                for c_, wd in (("#", 0.3), ("Task", 3.4), ("Status", 1.1), ("Err mm", 0.9)):
-                    dpg.add_table_column(label=c_, init_width_or_weight=wd)
+            dpg.add_checkbox(label="Beep", tag="ck_beep", default_value=app.cfg["beep"], callback=app.on_beep_opt)
+            dpg.add_checkbox(label="Preview", tag="ck_preview", default_value=app.cfg["preview"], callback=app.on_preview_opt)
+            dpg.add_checkbox(label="Auto-retry", tag="ck_retry", default_value=app.cfg["auto_retry"], callback=app.on_retry_opt)
 
 
 def _map(app, dpg):
@@ -320,8 +311,12 @@ def _bottom(app, dpg):
         btn(app, dpg, "High contrast", "b_hc", app.on_contrast, 112, 36, app.th["ghost"])
 
 
-TIPS = {"b_estop": "Halts the arm right now and clears the queue. Same as the Esc key.",
+TIPS = {"ck_speak": "Read the robot's answers and questions aloud.",
+        "ck_beep": "Short beep when listening starts and when it ends.",
+        "ck_preview": "Before the arm moves, show a see-through ghost arm that plays the plan, and ask first. Untick to run typed commands at once.",
+        "ck_retry": "If a step fails, try it once more by itself (looks again and re-plans). Off: the failure card asks you.",
         "b_stop": "Finish the task that is running, skip the rest.",
+        "b_estop": "Halts the arm right now and clears the queue. Same as the Esc key.",
         "b_reset": "Put every cube back on its start spot (key: R).",
         "b_savestart": "Remember where the cubes are now as the start layout.",
         "b_details": "Kinematics, joint plot, calibration, startup check, log.",
@@ -399,6 +394,11 @@ def _details(app, dpg):
                 text(app, dpg, "", "muted", tag="c_rms", wrap=0)
                 text(app, dpg, "", "muted", tag="c_ext", wrap=0)
                 btn(app, dpg, "Recalibrate", "b_recal", lambda s, a, u: app.req.append(u), -1, 28, app.th["ghost"], user="recal")
+                with dpg.group(horizontal=True):
+                    btn(app, dpg, "Pick & Place", "b_pick", lambda: app.req.append("pick"), 104, 28, app.th["primary"])
+                    text(app, dpg, "selected cube to zone", "muted")
+                    dpg.add_combo(("1", "2", "3"), default_value="1", tag="cb_zone", width=48)
+                    size(app, "cb_zone", 48, None)
                 dpg.add_spacer(height=2)
                 text(app, dpg, "STARTUP CHECK", "accent")
                 dpg.add_separator()

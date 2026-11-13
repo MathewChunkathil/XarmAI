@@ -55,3 +55,13 @@ def test_plan_windows_wide_and_small():
     assert p["vp"] == (0, 0, 1920, 1080) and p["mode"] == "beside"
     p = ul.plan_windows(1920, 1080, 1.0, forced=(1366, 768))
     assert p["vp"][2] == 1366 and p["mode"] == "behind"      # only 554 px left: 3D goes behind
+
+
+@pytest.mark.parametrize("w,h,U", SIZES)
+def test_chat_has_room(w, h, U):
+    L = ul.compute(w, h, U, False)
+    ch = ul.chat_height(L["left"].h, U)
+    assert ch >= ul.CHAT_MIN_H
+    assert ch + ul.TALK_FIXED_H <= L["left"].h / U + ul.CHAT_MIN_H          # never absurdly taller than the panel
+    if (w, h) in ((1366, 768), (1920, 1080)):
+        assert ch >= 150                                                     # at least ~5 lines + a card at 768p

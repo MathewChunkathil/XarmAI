@@ -25,6 +25,9 @@ DEFAULTS = {
     "playback_speed": 1.0,              # 0.25 .. 4
     "viewport": None,                   # [w, h] physical px of the last window, or None
     "voice": {"speak_replies": True},
+    "beep": True,                       # short beeps at the start / end of voice listening
+    "preview": True,                    # ghost-arm preview + confirm card before any arm motion (typed commands too)
+    "auto_retry": False,                # a failed step is retried once by itself (otherwise the failure card asks)
     "belt": {"speed_cm_s": 3.0, "feed_cube": 1,          # feed_cube 0 = next free cube
              "feed_pos_cm": 4.0, "auto_feed_s": 10.0,       # where on the belt a fed cube starts; auto-feed interval (the ON state is never saved)
              "auto_catch": False, "catch_kind": "zone", "catch_zone": 1, "catch_cube": 3},
@@ -64,6 +67,8 @@ def clean(d):
     vp = d.get("viewport")
     out["viewport"] = ([int(vp[0]), int(vp[1])] if isinstance(vp, (list, tuple)) and len(vp) == 2
                        and all(isinstance(x, (int, float)) and 600 <= x <= 8000 for x in vp) else None)
+    for k, dv in (("beep", True), ("preview", True), ("auto_retry", False)):
+        out[k] = _bool(d.get(k), dv)
     v = d.get("voice") if isinstance(d.get("voice"), dict) else {}
     out["voice"] = {"speak_replies": _bool(v.get("speak_replies"), True)}
     b = d.get("belt") if isinstance(d.get("belt"), dict) else {}

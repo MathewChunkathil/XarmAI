@@ -68,8 +68,10 @@ class ScenePainter:
     def __init__(self, dpg, drawlist, ws, belt_cfg, zone_list, edge, names):
         self.dpg, self.dl, self.ws, self.bcfg, self.zones, self.edge, self.names = dpg, drawlist, ws, belt_cfg, zone_list, edge, names
         self.view = None
-        self.bg = self.layer_static = self.layer_dyn = None
+        self.bg = self.layer_static = self.layer_dyn = self.layer_hint = None
         self._dyn_key = None
+        self.hint = None                 # ghost preview: (marks, ghost_tcp_xy) or None
+        self._hint_key = None
 
     def rebuild(self, w, h, pal):
         """(Re)draw the static scene for a w x h pixel map."""
@@ -79,8 +81,10 @@ class ScenePainter:
         d.delete_item(self.dl, children_only=True)
         self.view = v = MapView(w, h)
         self.layer_static = d.add_draw_layer(parent=self.dl)
+        self.layer_hint = d.add_draw_layer(parent=self.dl)
         self.layer_dyn = d.add_draw_layer(parent=self.dl)
         self._dyn_key = None
+        self._hint_key = None
         P, L = pal, self.layer_static
         d.draw_rectangle((0, 0), (w, h), color=P["border"], fill=P["map_bg"], parent=L)
         u0, v0, u1, v1 = v.box_px(X_RNG, Y_RNG)
@@ -118,6 +122,44 @@ class ScenePainter:
         bx_, by_ = v.to_px(0.0, 0.0)                                   # robot base
         d.draw_circle((bx_, by_), max(6, 0.045 * v.s), color=P["accent"], fill=(64, 150, 255, 90), thickness=2, parent=L)
         d.draw_text((bx_ + 0.055 * v.s, by_ - 0.03 * v.s), "ROBOT", size=fs, color=P["accent"], parent=L)
+
+    def paint_hint(self, hint):
+        """Ghost preview path on the map. hint = None | {"marks": [{"i", "cube", "pick": (x, y), "place": (x, y)}],
+        "tcp": (x, y) | None}: a dashed arrow pick -> place per step (numbered) and a ring where the ghost gripper is."""
+        self.hint = hint
+        if self.view is None or self.layer_hint is None:
+            return
+        key = None if not hint else (tuple((m["i"], round(m["pick"][0], 3), round(m["pick"][1], 3), round(m["place"][0], 3),
+                                            round(m["place"][1], 3)) for m in hint["marks"]),
+                                     None if not hint.get("tcp") else (round(hint["tcp"][0], 3), round(hint["tcp"][1], 3)))
+        if key == self._hint_key:
+            return
+        self._hint_key = key
+        d, v, L = self.dpg, self.view, self.layer_hint
+        d.delete_item(L, children_only=True)
+        if not hint:
+            return
+        col = tuple(self.pal["ghost"])           # token: ghost preview colour (same hue as the 3D ghost arm)
+        fs = max(11, int(0.04 * v.w))
+        for m in hint["marks"]:
+            a, b = v.to_px(*m["pick"]), v.to_px(*m["place"])
+            ln = math.hypot(b[0] - a[0], b[1] - a[1])
+            if ln > 1:
+                n = max(2, int(ln / 9))
+                for k in range(0, n, 2):                                          # dashes
+                    p0 = (a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n)
+                    p1 = (a[0] + (b[0] - a[0]) * min(n, k + 1) / n, a[1] + (b[1] - a[1]) * min(n, k + 1) / n)
+                    d.draw_line(p0, p1, color=col + (235,), thickness=2.2, parent=L)
+                ux, uy = (b[0] - a[0]) / ln, (b[1] - a[1]) / ln
+                s = max(5.0, 0.02 * v.s)
+                d.draw_triangle((b[0], b[1]), (b[0] - s * ux - 0.6 * s * uy, b[1] - s * uy + 0.6 * s * ux),
+                                (b[0] - s * ux + 0.6 * s * uy, b[1] - s * uy - 0.6 * s * ux), color=col + (255,), fill=col + (255,), parent=L)
+            d.draw_circle(a, max(4, 0.014 * v.s), color=col + (255,), thickness=2, parent=L)
+            d.draw_text((b[0] + 5, b[1] - fs - 2), str(m["i"]), size=fs, color=col + (255,), parent=L)
+        t = hint.get("tcp")
+        if t:
+            u = v.to_px(*t)
+            d.draw_circle(u, max(6, 0.03 * v.s), color=col + (255,), fill=col + (70,), thickness=2.5, parent=L)
 
     def _zone(self, layer, x_rng, y_rng, rgb, label, fs, dash=False):
         d, v = self.dpg, self.view
