@@ -15,8 +15,8 @@ Rect = namedtuple("Rect", "x y w h")
 PAD, GAP = 10, 8                 # logical px
 BANNER_H, CHIP_H, BOTTOM_H = 62, 30, 46
 STOP_W = 200
-BELT_H = 236                     # conveyor panel when the Last-run panel is shown (logical)
-CUBES_H = 356                    # cubes panel (logical)
+BELT_H = 286                     # conveyor panel minimum (logical): controls + live readout
+CUBES_H = 356                    # cubes panel, at most (logical)
 LAST_MIN_H = 96                  # Last-run panel is hidden when it would be shorter than this
 DESIGN_W, DESIGN_H = 1366, 768   # the layout is designed for this size and scaled up (U) on bigger screens
 from sim.ui_scene import ASPECT as MAP_ASPECT   # noqa: E402  drawn world width (y span) / height (x span)
@@ -66,7 +66,7 @@ def compute(vw, vh, U=1.0, details_open=False):
     cw = min(a_w - 16, cam_dw)
     L["cam_draw"] = _r(0, 0, cw, cw / CAM_ASPECT, U)
     right_x = lw - PAD - right_w
-    cubes_h = min(CUBES_H, main_h - 150)
+    cubes_h = max(240.0, min(CUBES_H, main_h - BELT_H - GAP))
     rest = main_h - cubes_h - GAP
     if rest >= BELT_H + GAP + LAST_MIN_H:
         belt_h, last_h = BELT_H, rest - BELT_H - GAP

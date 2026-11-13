@@ -25,7 +25,9 @@ DEFAULTS = {
     "playback_speed": 1.0,              # 0.25 .. 4
     "viewport": None,                   # [w, h] physical px of the last window, or None
     "voice": {"speak_replies": True},
-    "belt": {"speed_cm_s": 3.0, "feed_cube": 1, "auto_catch": False, "catch_zone": 1},
+    "belt": {"speed_cm_s": 3.0, "feed_cube": 1,          # feed_cube 0 = next free cube
+             "feed_pos_cm": 4.0, "auto_feed_s": 10.0,       # where on the belt a fed cube starts; auto-feed interval (the ON state is never saved)
+             "auto_catch": False, "catch_kind": "zone", "catch_zone": 1, "catch_cube": 3},
     "start_layout": None,               # {"1": [x_mm, y_mm, yaw_deg], ...}  saved with "Save as start"
 }
 
@@ -66,9 +68,13 @@ def clean(d):
     out["voice"] = {"speak_replies": _bool(v.get("speak_replies"), True)}
     b = d.get("belt") if isinstance(d.get("belt"), dict) else {}
     out["belt"] = {"speed_cm_s": _num(b.get("speed_cm_s"), 0.0, 6.0, 3.0),
-                   "feed_cube": int(_num(b.get("feed_cube"), 1, 9, 1)),
+                   "feed_cube": int(_num(b.get("feed_cube"), 0, 9, 1)),
+                   "feed_pos_cm": _num(b.get("feed_pos_cm"), 3.0, 100.0, 4.0),
+                   "auto_feed_s": _num(b.get("auto_feed_s"), 3.0, 600.0, 10.0),
                    "auto_catch": _bool(b.get("auto_catch"), False),
-                   "catch_zone": int(_num(b.get("catch_zone"), 1, 9, 1))}
+                   "catch_kind": b.get("catch_kind") if b.get("catch_kind") in ("zone", "cube") else "zone",
+                   "catch_zone": int(_num(b.get("catch_zone"), 1, 9, 1)),
+                   "catch_cube": int(_num(b.get("catch_cube"), 1, 9, 3))}
     sl = d.get("start_layout")
     out["start_layout"] = None
     if isinstance(sl, dict):

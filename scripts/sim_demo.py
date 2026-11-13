@@ -1048,6 +1048,9 @@ def run_conveyor(args):
         belt = w.add_conveyor()           # built AFTER the calibration: the calibration never sees the belt
         if belt is None:
             raise SystemExit("workspace.yaml has no conveyor: section")
+        if args.cubes and not args.conveyor_runs:             # optional static cubes (e.g. a stack target) next to the belt
+            nums = parse_cubes_arg(args.cubes, R.names)
+            R.apply_layout(parse_layout_arg(args.layout, nums, R, P.rng))
         speeds = [float(v) for v in str(args.conveyor_speed if args.conveyor_speed is not None else belt.cfg.speed_default).split(",")]
         for v in speeds:
             if not (0.0 <= v <= belt.cfg.speed_max + 1e-9):

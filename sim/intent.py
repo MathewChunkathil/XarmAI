@@ -25,7 +25,8 @@ from sim import commands as cm
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(ROOT, "config", "ai.yaml")
-ACTIONS = ("place", "stack", "home", "reset", "belt_start", "belt_stop", "belt_speed", "feed", "pick_belt")
+ACTIONS = ("place", "stack", "home", "reset", "belt_start", "belt_stop", "belt_speed", "belt_step", "feed", "pick_belt",
+           "feed_every", "feed_stop", "catch_all", "catch_stop")
 DEFAULTS = {"provider": "ollama", "model": "qwen2.5:3b", "url": "http://localhost:11434", "timeout": 30.0,
             "confirm_voice": True, "confirm_text_rules": False}
 
@@ -65,6 +66,8 @@ class Context:
     in_scene: Optional[set] = None
     belt_running: bool = False
     belt_speed_cm_s: float = 3.0
+    auto_catch: bool = False
+    auto_feed_s: float = 0.0
 
 
 @dataclass
@@ -119,8 +122,13 @@ _EXAMPLES = """Examples (cubes 1=red 2=green 3=blue, zones 1-3, all three cubes 
 "put the red cube on the belt and catch it into zone 2" -> {"tasks":[{"action":"feed","cube":1},{"action":"pick_belt","cube":1,"zone":2}],"say":"Feed red onto the belt and catch it into zone 2?","unsure":false}
 "speed the belt up a bit" (belt currently 3 cm/s) -> {"tasks":[{"action":"belt_speed","value":4.5}],"say":"Set belt speed to 4.5 cm/s?","unsure":false}
 "turn the conveyor on" -> {"tasks":[{"action":"belt_start"}],"say":"Start the conveyor?","unsure":false}
+"the belt is too quick, ease off" -> {"tasks":[{"action":"belt_step","value":-1}],"say":"Slow the conveyor down by 1 cm/s?","unsure":false}
+"grab the cube riding the belt and put it on the blue one" -> {"tasks":[{"action":"pick_belt","cube":null,"onto":3}],"say":"Catch the cube on the conveyor and place it on the blue cube?","unsure":false}
+"grab everything that comes down the belt and drop it in area 3" -> {"tasks":[{"action":"catch_all","zone":3}],"say":"Keep catching cubes from the conveyor into zone 3?","unsure":false}
+"put a new cube on the belt every ten seconds" -> {"tasks":[{"action":"feed_every","cube":null,"value":10}],"say":"Feed a cube onto the conveyor every 10 seconds?","unsure":false}
+"quit grabbing things" -> {"tasks":[{"action":"catch_stop"}],"say":"Stop catching cubes?","unsure":false}
 "go back to rest" -> {"tasks":[{"action":"home"}],"say":"Move the arm home?","unsure":false}
-"what can you do" -> {"tasks":[],"say":"I can move cubes to zones 1-3, stack them, run the conveyor and catch cubes from it.","unsure":false}
+"what can you do" -> {"tasks":[],"say":"I can move cubes to zones 1-3, stack them, run the conveyor, feed cubes onto it and catch cubes from it.","unsure":false}
 "blah banana" -> {"tasks":[],"say":"Sorry, I did not get that.","unsure":true}"""
 
 
@@ -136,15 +144,20 @@ def build_system_prompt(ctx: Context) -> str:
         "- home: move the arm to its rest pose\n"
         "- belt_start / belt_stop: conveyor on / off\n"
         "- belt_speed: value in cm/s, between 0 and %g\n"
-        "- feed: cube (put that cube on the start of the conveyor)\n"
-        "- pick_belt: cube, zone (catch that cube from the moving conveyor and place it in the zone)\n"
+        "- belt_step: value -1 (slow the belt down one step) or +1 (speed it up one step)\n"
+        "- feed: cube (put that cube on the start of the conveyor); optional value = start point in cm from the feed end\n"
+        "- pick_belt: cube (null = whichever cube is on the belt) and zone, OR onto = another cube (catch the moving cube from the conveyor and place it in the zone / on top of that cube)\n"
+        "- feed_every: value = seconds between fed cubes (%g-%g), optional cube (null = next free cube)\n"
+        "- feed_stop: stop the automatic feeding\n"
+        "- catch_all: zone or onto (keep catching every cube that arrives on the conveyor and place it there)\n"
+        "- catch_stop: stop the continuous catching\n"
         "Cubes (use the NUMBER): %s. Valid zones: %s (zone/area/spot number words: first=1, second=2, third=3).\n"
         "Cubes currently in the scene: %s. Conveyor: %s at %.1f cm/s.\n"
         "Task order matters: they run in the order given. Use 'say' for a short confirmation question describing what "
         "you will do, or a short answer when there is nothing to do. If the request is not about this robot or cannot be "
         "mapped to the allowed actions, return no tasks and unsure=true. Never invent cubes or zones.\n"
-        % (cm.BELT_MAX_CM_S, names, ", ".join(str(z) for z in ctx.zones), ", ".join(str(c) for c in scene),
-           "running" if ctx.belt_running else "stopped", ctx.belt_speed_cm_s)) + _EXAMPLES
+        % (cm.BELT_MAX_CM_S, cm.FEED_EVERY_MIN_S, cm.FEED_EVERY_MAX_S, names, ", ".join(str(z) for z in ctx.zones),
+           ", ".join(str(c) for c in scene), "running" if ctx.belt_running else "stopped", ctx.belt_speed_cm_s)) + _EXAMPLES
 
 
 class OllamaProvider(IntentProvider):
@@ -248,15 +261,50 @@ def tasks_from_dicts(items: List[dict], ctx: Context, text: str = "") -> cm.Pars
         elif a == "reset":
             t.cube = cube                                   # None = all cubes
         elif a == "feed":
-            if cube is None:
-                res.errors.append("feed needs a cube")
+            if cube is None and d.get("cube") not in (None, "next"):
+                res.errors.append("feed needs a cube (or none = the next free cube)")
                 continue
             t.cube = cube
+            if d.get("value") is not None:
+                try:
+                    pos = float(d.get("value"))
+                except (TypeError, ValueError):
+                    res.errors.append("feed start point must be a number in cm")
+                    continue
+                if not (cm.FEED_POS_MIN_CM <= pos <= cm.FEED_POS_MAX_CM):
+                    res.errors.append("feed start point %g cm is outside %g-%g cm" % (pos, cm.FEED_POS_MIN_CM, cm.FEED_POS_MAX_CM))
+                    continue
+                t.value = pos
         elif a == "pick_belt":
-            if cube is None or zone is None:
-                res.errors.append("pick from the conveyor needs a cube and a zone")
+            if (zone is None) == (onto is None):
+                res.errors.append("pick from the conveyor needs exactly one target: a zone OR another cube")
                 continue
-            t.cube, t.zone = cube, zone
+            t.cube, t.zone, t.onto = cube, zone, onto             # cube None = the cube that is on the belt
+        elif a == "catch_all":
+            if zone is not None and onto is not None:
+                res.errors.append("catch_all needs one target: a zone OR another cube")
+                continue
+            t.zone, t.onto = zone, onto                             # both None = the target set in the conveyor panel
+        elif a == "feed_every":
+            try:
+                sec = float(d.get("value"))
+            except (TypeError, ValueError):
+                res.errors.append("feed_every needs a value in seconds")
+                continue
+            if not (cm.FEED_EVERY_MIN_S <= sec <= cm.FEED_EVERY_MAX_S):
+                res.errors.append("feed interval %g s is outside %g-%g s" % (sec, cm.FEED_EVERY_MIN_S, cm.FEED_EVERY_MAX_S))
+                continue
+            t.cube, t.value = cube, sec
+        elif a == "belt_step":
+            try:
+                v = float(d.get("value"))
+            except (TypeError, ValueError):
+                res.errors.append("belt_step needs a value of -1 (slower) or +1 (faster)")
+                continue
+            if v == 0:
+                res.errors.append("belt_step needs a value of -1 (slower) or +1 (faster)")
+                continue
+            t.value = -1.0 if v < 0 else 1.0
         elif a == "belt_speed":
             try:
                 v = float(d.get("value"))
@@ -276,9 +324,10 @@ def _vocab() -> List[str]:
     v = set()
     for s in (cm.NUM_WORDS, cm.ZONE_WORDS, cm.CUBE_WORDS, cm.COLOR_ALIASES, cm.PLACE_VERBS, cm.STACK_VERBS, cm.HOME_WORDS,
               cm.PREPS, cm.ALL_WORDS, cm.FILLERS, cm.SPLIT_WORDS, cm.BELT_WORDS, cm.FEED_VERBS, cm.PICK_BELT_VERBS,
-              cm.STOP_WORDS, cm.START_WORDS):
+              cm.STOP_WORDS, cm.START_WORDS, cm.SLOW_WORDS, cm.FAST_WORDS):
         v.update(w for w in s if w.isalpha())
-    v.update(("speed", "centimetres", "per", "second", "from", "conveyor", "zone", "cube"))
+    v.update(("speed", "centimetres", "per", "second", "seconds", "from", "conveyor", "zone", "cube", "every", "feeding", "catching",
+              "auto", "keep", "everything", "arrives"))
     return sorted(v)
 
 

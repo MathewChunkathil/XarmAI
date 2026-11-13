@@ -17,6 +17,10 @@ Conveyor (moving-cube pick, see sim/belt_task.py):
     start|stop [the] conveyor|belt        turn the belt on|off                 set conveyor speed to 4 [cm per second]
     feed [the] red cube [on|onto the conveyor|belt]                            put the red cube on the belt
     pick|catch|grab [the] green cube from|on the conveyor|belt [and place|put it] in zone 2
+    pick the cube on the conveyor and place it on the blue cube        (belt pick -> stack; no colour = the cube on the belt)
+    catch everything from the belt into zone 3        stop catching       auto catch on|off     (continuous catch mode)
+    feed a cube every 10 seconds        stop feeding        feed the red cube at 12 cm        (auto feed, start point)
+    slow the belt down        speed up the belt         (belt speed -/+ 1 cm/s)
 """
 import re
 from dataclasses import dataclass, field
@@ -50,11 +54,18 @@ CONTEXT_BEFORE_COLOR = {"the", "a", "and", "plus", "on", "onto", "to", "put", "p
 SPLIT_WORDS = {"and", "then", "next", "afterwards", "after", "plus", "also"}
 BELT_WORDS = {"conveyor", "conveyors", "conveyer", "conveyers", "convoyer", "belt", "belts", "conveyor's", "belt's"}
 FEED_VERBS = {"feed", "load", "insert", "spawn", "introduce", "inject"}
-PICK_BELT_VERBS = {"pick", "catch", "grab", "grasp", "get", "fetch", "intercept", "snatch", "collect", "lift"}
+PICK_BELT_VERBS = {"pick", "catch", "grab", "grasp", "get", "fetch", "intercept", "snatch", "collect", "lift", "catching", "picking", "grabbing"}
 STOP_WORDS = {"stop", "halt", "pause", "off", "disable", "kill", "shut", "end", "freeze", "deactivate"}
 START_WORDS = {"start", "run", "on", "enable", "begin", "activate", "resume", "power", "turn", "switch", "go", "launch", "engage"}
+SLOW_WORDS = {"slow", "slower", "slowly", "decrease", "reduce", "lower", "decelerate", "slow_down"}
+FAST_WORDS = {"faster", "quicker", "accelerate", "increase", "quick"}
 BELT_MAX_CM_S = 6.0
-BELT_ACTIONS = ("belt_start", "belt_stop", "belt_speed", "feed", "pick_belt")
+BELT_STEP_CM_S = 1.0                  # "slow the belt down" / "speed up the belt": one step
+BELT_MIN_SLOW_CM_S = 0.5              # slowing never goes below this (use "stop the belt" for 0)
+FEED_EVERY_MIN_S, FEED_EVERY_MAX_S = 3.0, 600.0
+FEED_POS_MIN_CM, FEED_POS_MAX_CM = 3.0, 100.0        # parser range; the belt length is checked again when it runs
+BELT_ACTIONS = ("belt_start", "belt_stop", "belt_speed", "belt_step", "feed", "pick_belt", "feed_every", "feed_stop",
+                "catch_all", "catch_stop")
 ALL_ACTIONS = ("place", "stack", "home", "reset") + BELT_ACTIONS
 
 _NUMW = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+point\s+(?:zero|one|two|three|four|five|six|seven|eight|nine))?"
@@ -66,17 +77,33 @@ SPEED_RE = re.compile(
     r"(?:(?:(?:conveyor|conveyer|belt)(?:'s)?\s+(?:speed|velocity))|(?:(?:speed|velocity)\s+of\s+the\s+(?:conveyor|conveyer|belt))|"
     r"(?:(?:set|change|make|adjust)\s+(?:the\s+)?speed))"
     r"\s*(?:(?:to|at|=|of|is|be|equals?|up\s+to|down\s+to)\s+)*(?:to\s+)?(?P<num>" + _NUM + r")" + _UNIT, re.I)
+_EVERY_RE = re.compile(r"\bevery\s+(?P<num>" + _NUM + r")\s*(?P<unit>seconds?|secs?|s|minutes?|mins?)\b", re.I)
+_FEEDPOS_RE = re.compile(r"\b(?:at|from|on|to)\s+(?:the\s+)?(?:position\s+)?(?P<num>\d+(?:[.,]\d+)?)\s*(?P<unit>centimet(?:er|re)s?|cm|millimet(?:er|re)s?|mm)\b"
+                         r"(?:\s+(?:mark|position|from\s+the\s+(?:start|feed\s+end)))?", re.I)
+_FEEDISH_RE = re.compile(r"\b(?:feed|load|insert|spawn|introduce|inject|conveyor|conveyer|belt)\b")
+_CATCH_STOP_RES = [re.compile(p) for p in (
+    r"\b(?:stop|halt|end|cancel|disable|quit|pause)\b(?:\s+\w+){0,3}?\s+(?:catch|catching|picking|grabbing)\b",
+    r"\bno\s+more\s+(?:catching|picking|grabbing)\b",
+    r"\b(?:turn|switch)\s+off\s+(?:the\s+)?auto\s*(?:catch|catching|pick)\b",
+    r"\bauto\s*(?:catch|catching|pick)\w*\s+(?:off|stop)\b")]
+_CATCH_ON_RE = re.compile(r"\b(?:(?:turn|switch)\s+on|enable|start|activate)\s+(?:the\s+)?auto\s*(?:catch|catching|pick)\b|\bauto\s*(?:catch|catching|pick)\w*\s+on\b")
+_FEED_STOP_RES = [re.compile(p) for p in (
+    r"\b(?:stop|halt|end|cancel|disable|quit|pause)\b(?:\s+\w+){0,3}?\s+(?:feed|feeding)\b",
+    r"\bno\s+more\s+feeding\b",
+    r"\b(?:turn|switch)\s+off\s+(?:the\s+)?auto\s*feed",
+    r"\bauto\s*feed\w*\s+(?:off|stop)\b")]
 _WORD_NUM = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
 
 
 @dataclass
 class Task:
-    action: str                         # "place" | "stack" | "home" | "reset" | "belt_start" | "belt_stop" | "belt_speed" | "feed" | "pick_belt"
-    cube: Optional[int] = None
-    zone: Optional[int] = None          # place / pick_belt: target zone
-    onto: Optional[int] = None          # stack: the cube it goes on
+    action: str                         # "place" | "stack" | "home" | "reset" | belt: "belt_start" | "belt_stop" | "belt_speed" |
+                                        # "belt_step" | "feed" | "pick_belt" | "feed_every" | "feed_stop" | "catch_all" | "catch_stop"
+    cube: Optional[int] = None          # pick_belt: None = "the cube on the conveyor"; feed / feed_every: None = next free cube
+    zone: Optional[int] = None          # place / pick_belt / catch_all: target zone
+    onto: Optional[int] = None          # stack / pick_belt / catch_all: the cube it goes on top of
     text: str = ""                      # the clause it came from
-    value: Optional[float] = None       # belt_speed: cm/s
+    value: Optional[float] = None       # belt_speed: cm/s; belt_step: -1 / +1; feed: start point cm; feed_every: seconds
 
     def key(self):
         return (self.action, self.cube, self.zone, self.onto)
@@ -94,10 +121,29 @@ class Task:
             return "stop the conveyor"
         if self.action == "belt_speed":
             return "set conveyor speed to %g cm/s" % self.value
+        if self.action == "belt_step":
+            return "slow the conveyor down" if (self.value or 0) < 0 else "speed the conveyor up"
         if self.action == "feed":
-            return "feed %s onto the conveyor" % c
-        if self.action == "pick_belt":
-            return "pick %s from the conveyor, place in zone %s" % (c, self.zone)
+            return "feed %s onto the conveyor%s" % (c or "the next free cube", (" at %g cm" % self.value) if self.value else "")
+        if self.action == "feed_every":
+            return "feed %s every %g seconds" % (c or "a cube", self.value)
+        if self.action == "feed_stop":
+            return "stop feeding cubes"
+        if self.action == "catch_stop":
+            return "stop catching"
+        if self.action in ("pick_belt", "catch_all"):
+            what = c or ("every cube that arrives" if self.action == "catch_all" else "the cube on the conveyor")
+            if self.onto:
+                dest = "on top of the %s cube (cube %d)" % (n.get(self.onto, "?"), self.onto)
+            elif self.zone:
+                dest = "in zone %s" % self.zone
+            else:
+                dest = "at the catch target set in the conveyor panel"
+            if self.action == "catch_all":
+                return "keep catching %s from the conveyor, place %s" % (what, dest)
+            if not c:
+                return "pick the cube on the conveyor, place %s" % dest
+            return "pick %s from the conveyor, place %s" % (what, dest)
         if self.action == "stack":
             return "stack %s on %s (cube %d)" % (c, n.get(self.onto, "?"), self.onto)
         return "place %s in zone %d" % (c, self.zone)
@@ -109,14 +155,21 @@ class Task:
             return "home"
         if self.action == "reset":
             return "reset_%s" % n.get(self.cube, "cube%s" % self.cube) if self.cube else "reset_all"
-        if self.action in ("belt_start", "belt_stop"):
+        if self.action in ("belt_start", "belt_stop", "feed_stop", "catch_stop"):
             return self.action.replace("_", "")
+        if self.action == "belt_step":
+            return "belt_slower" if (self.value or 0) < 0 else "belt_faster"
+        if self.action == "feed_every":
+            return "feed_every%g" % self.value
+        if self.action == "catch_all":
+            return "catch_all_to_%s" % (("on_" + n.get(self.onto, "cube%s" % self.onto)) if self.onto else "zone%s" % self.zone)
         if self.action == "belt_speed":
             return "belt_speed%g" % self.value
         if self.action == "feed":
-            return "feed_%s" % n.get(self.cube, "cube%s" % self.cube)
+            return "feed_%s" % (n.get(self.cube, "cube%s" % self.cube) if self.cube else "next")
         if self.action == "pick_belt":
-            return "%s_belt_to_zone%s" % (n.get(self.cube, "cube%s" % self.cube), self.zone)
+            who = n.get(self.cube, "cube%s" % self.cube) if self.cube else "belt_cube"
+            return ("%s_belt_on_%s" % (who, n.get(self.onto, "cube%s" % self.onto))) if self.onto else "%s_belt_to_zone%s" % (who, self.zone)
         if self.action == "stack":
             return "%s_on_%s" % (n.get(self.cube, "cube%s" % self.cube), n.get(self.onto, "cube%s" % self.onto))
         return "%s_to_zone%d" % (n.get(self.cube, "cube%s" % self.cube), self.zone)
@@ -130,6 +183,8 @@ class ParseResult:
     normalized: str = ""
     warnings: List[str] = field(default_factory=list)
     speeds: Dict[int, float] = field(default_factory=dict)      # speed marker k -> cm/s (internal)
+    everys: Dict[int, float] = field(default_factory=dict)      # "every N seconds" marker k -> seconds (internal)
+    poss: Dict[int, float] = field(default_factory=dict)        # "at 12 cm" marker k -> cm from the feed end (internal)
 
     @property
     def ok(self):
@@ -165,6 +220,44 @@ def extract_speed(text: str, res: "ParseResult") -> str:
     return "".join(out)
 
 
+def extract_inline(text: str, res: "ParseResult") -> str:
+    """'feed a cube every 10 seconds' / 'feed the red cube at 12 cm': replace the number phrase by an inline marker
+    (zzevery0 / zzpos0, no clause break) so the decimals and units survive normalize()."""
+    t = text or ""
+    k = 0
+    out, pos = [], 0
+    for m in _EVERY_RE.finditer(t):
+        n = m.group("num").strip().lower()
+        v = float(n.replace(",", ".")) if re.fullmatch(r"\d+(?:[.,]\d+)?", n) else _word_number(n)
+        if (m.group("unit") or "").lower().startswith("m"):
+            v *= 60.0
+        res.everys[k] = v
+        out.append(t[pos:m.start()] + " zzevery%d " % k)
+        pos, k = m.end(), k + 1
+    out.append(t[pos:])
+    t = "".join(out)
+    if _FEEDISH_RE.search(t.lower()):
+        out, pos, k = [], 0, 0
+        for m in _FEEDPOS_RE.finditer(t):
+            v = float(m.group("num").replace(",", "."))
+            if (m.group("unit") or "").lower().startswith(("mm", "milli")):
+                v /= 10.0
+            res.poss[k] = v
+            out.append(t[pos:m.start()] + " zzpos%d " % k)
+            pos, k = m.end(), k + 1
+        out.append(t[pos:])
+        t = "".join(out)
+    return t
+
+
+def _word_number(n: str) -> float:
+    parts = n.split()
+    v = float(_WORD_NUM[parts[0]])
+    if len(parts) == 3:
+        v += _WORD_NUM[parts[2]] / 10.0
+    return v
+
+
 # --------------------------------------------------------------------------------------- normalisation
 def normalize(text: str) -> str:
     """lower case, '&' -> and, punctuation -> clause separators (',' ';' '.'), other symbols dropped."""
@@ -195,8 +288,20 @@ def _tokenize_clause(toks: List[str]) -> List[Item]:
             items.append(("speed", int(w[7:])))
             i += 1
             continue
+        if w.startswith("zzevery") and w[7:].isdigit():
+            items.append(("every", int(w[7:])))
+            i += 1
+            continue
+        if w.startswith("zzpos") and w[5:].isdigit():
+            items.append(("pos", int(w[5:])))
+            i += 1
+            continue
         if w in BELT_WORDS:
             items.append(("belt", None))
+            i += 1
+            continue
+        if has_belt and (w in SLOW_WORDS or w in FAST_WORDS or (w == "speed" and ("up" in toks or "down" in toks))):
+            items.append(("rel", "down" if (w in SLOW_WORDS or "down" in toks and w == "speed") else "up"))
             i += 1
             continue
         if has_belt and w in PICK_BELT_VERBS:
@@ -245,6 +350,8 @@ def _tokenize_clause(toks: List[str]) -> List[Item]:
                 items[-1] = ("badcube", items[-1][1])
             else:
                 items.append(("cube", None))
+                if w in ("cubes", "blocks", "boxes"):
+                    items.append(("plural", None))       # "catch cubes from the belt": no colour, many cubes
             i += 1
             continue
         if w in ORDINALS and (nxt in CUBE_WORDS or nxt == "one"):
@@ -335,7 +442,7 @@ def parse(text: str, cubes: Optional[Dict[int, str]] = None, zones: Sequence[int
     names = dict(cubes or DEFAULT_CUBES)
     scene = None if in_scene is None else set(int(c) for c in in_scene)
     res = ParseResult()
-    res.normalized = normalize(extract_speed(text, res))
+    res.normalized = normalize(extract_inline(extract_speed(text, res), res))
     if not res.normalized.strip(" ,"):
         res.errors.append("empty command")
         return res
@@ -344,10 +451,11 @@ def parse(text: str, cubes: Optional[Dict[int, str]] = None, zones: Sequence[int
         text_c = " ".join(clause)
         items = _tokenize_clause(clause)
         _interpret(items, text_c, names, tuple(zones), scene, raw, res)
-    for t in raw:                                    # "pick X from the belt" never got a zone
-        if t.action == "pick_belt" and t.zone is None:
-            res.errors.append("pick from the conveyor needs a target zone (say: ... and place it in zone 1-%d) in '%s'" % (max(zones), t.text))
-    raw = [t for t in raw if not (t.action == "pick_belt" and t.zone is None)]
+    for t in raw:                                    # "pick X from the belt" never got a zone / a cube to go on
+        if t.action == "pick_belt" and t.zone is None and t.onto is None:
+            res.errors.append("pick from the conveyor needs a target zone (say: ... and place it in zone 1-%d, or on the blue cube) in '%s'"
+                              % (max(zones), t.text))
+    raw = [t for t in raw if not (t.action == "pick_belt" and t.zone is None and t.onto is None)]
     if not raw and not res.errors:
         res.errors.append("no command found in '%s'" % text.strip())
     return finalize(raw, names, tuple(zones), scene, res)
@@ -391,6 +499,63 @@ def _is_reset(items: List[Item], text_c: str) -> bool:
     return ("back" in toks or "return" in toks) and any(k == "back" for k in kinds)
 
 
+def belt_cube_word(items: List[Item]) -> bool:
+    """clause has a bare cube word ('feed a cube') but no colour / number."""
+    return any(k == "cube" and v is None for k, v in items)
+
+
+def _pos_value(items: List[Item], res: "ParseResult") -> Optional[float]:
+    p = [v for k, v in items if k == "pos"]
+    return res.poss.get(p[0]) if p else None
+
+
+def _belt_modes(items: List[Item], text_c: str, names, zones, scene, out: List[Task], res: ParseResult) -> bool:
+    """Conveyor MODE commands (continuous catching, auto feed). True when the clause was handled (task added or error)."""
+    kinds = [k for k, _ in items]
+    cubes = [v for k, v in items if k == "cube" and v is not None]
+    zlist = [v for k, v in items if k == "zone"]
+    verbs = [v for k, v in items if k == "verb"]
+    belt = "belt" in kinds
+    # stop catching / stop feeding / auto catch on|off
+    if any(rx.search(text_c) for rx in _CATCH_STOP_RES):
+        out.append(Task("catch_stop", text=text_c))
+        return True
+    if any(rx.search(text_c) for rx in _FEED_STOP_RES):
+        out.append(Task("feed_stop", text=text_c))
+        return True
+    if _CATCH_ON_RE.search(text_c) and not zlist:
+        out.append(Task("catch_all", text=text_c))
+        return True
+    # feed a cube every N seconds
+    ev = [v for k, v in items if k == "every"]
+    if ev:
+        sec = res.everys[ev[0]]
+        if not (FEED_EVERY_MIN_S <= sec <= FEED_EVERY_MAX_S):
+            res.errors.append("feed interval %g s is outside %g-%g s" % (sec, FEED_EVERY_MIN_S, FEED_EVERY_MAX_S))
+        elif "feed" in verbs or "cube" in kinds or belt or "auto" in text_c.split():
+            out.append(Task("feed_every", cubes[0] if cubes else None, value=sec, text=text_c))
+        else:
+            res.errors.append("'every %g seconds' needs something to repeat, e.g. 'feed a cube every %g seconds'" % (sec, sec))
+        return True
+    # catch everything from the belt into zone N / on top of a cube (continuous mode)
+    pickv = "pickbelt" in verbs
+    toks = text_c.split()
+    many = "all" in kinds or "plural" in kinds or "keep" in toks or "arrives" in toks or "arrive" in toks
+    if belt and pickv and many and not cubes:
+        if zlist and any(z is None for z in zlist):
+            res.errors.append("zone needs a number (1-%d) in '%s'" % (max(zones), text_c))
+        elif zlist:
+            out.append(Task("catch_all", zone=zlist[-1], text=text_c))
+        else:
+            out.append(Task("catch_all", text=text_c))
+        return True
+    if belt and pickv and ("all" in kinds or "plural" in kinds) and len(cubes) == 1 \
+            and any(k == "prep" and v in ("on", "onto", "over", "upon") for k, v in items):
+        out.append(Task("catch_all", onto=cubes[0], text=text_c))
+        return True
+    return False
+
+
 def _interpret(items: List[Item], text_c: str, names, zones, scene, out: List[Task], res: ParseResult):
     kinds = [k for k, _ in items]
     cubes = [v for k, v in items if k == "cube"]
@@ -406,6 +571,8 @@ def _interpret(items: List[Item], text_c: str, names, zones, scene, out: List[Ta
             res.errors.append("conveyor speed %g cm/s is outside 0-%g cm/s" % (v, BELT_MAX_CM_S))
         else:
             out.append(Task("belt_speed", value=v, text=text_c))
+        return
+    if _belt_modes(items, text_c, names, zones, scene, out, res):
         return
     if _is_reset(items, text_c) and not zlist:
         named = [c for c in cubes if c is not None]
@@ -431,7 +598,8 @@ def _interpret(items: List[Item], text_c: str, names, zones, scene, out: List[Ta
     if not verbs and not preps and not has_all and not zlist and not cubes and "belt" not in kinds:
         res.errors.append("did not understand '%s'" % text_c)
         return
-    if None in cubes and len(cubes) == 1 and not has_all:
+    belt_pick = "belt" in kinds and "pickbelt" in verbs
+    if None in cubes and len(cubes) == 1 and not has_all and not belt_pick and "feed" not in verbs:
         res.errors.append("which cube? say red, green or blue (or cube 1-3) in '%s'" % text_c)
         return
     if None in cubes:
@@ -441,9 +609,12 @@ def _interpret(items: List[Item], text_c: str, names, zones, scene, out: List[Ta
     scene_cubes = sorted(scene) if scene is not None else sorted(names)
 
     # ---- conveyor: start / stop, feed, pick from belt
-    pending = out[-1] if out and out[-1].action == "pick_belt" and out[-1].zone is None else None
+    pending = out[-1] if out and out[-1].action == "pick_belt" and out[-1].zone is None and out[-1].onto is None else None
     if pending is not None and zlist and (not cubes or cubes == [pending.cube]) and not has_all:
         pending.zone = zlist[-1]                      # "... from the belt and place it in zone 2": the zone clause joins the pick
+        return
+    if pending is not None and not zlist and not has_all and "belt" not in kinds and len(cubes) == 1 and on_idx:
+        pending.onto = cubes[0]                       # "... and place it on the blue cube": belt pick -> stack
         return
     belt = "belt" in kinds
     if belt or "feed" in verbs:
@@ -451,8 +622,18 @@ def _interpret(items: List[Item], text_c: str, names, zones, scene, out: List[Ta
         pickv = "pickbelt" in verbs
         if has_all and not cubes:
             cubes = list(scene_cubes if scene is not None else sorted(names))
-        if not cubes and pickv and zlist and out and out[-1].cube is not None:
+        if not cubes and pickv and zlist and out and out[-1].action == "feed" and out[-1].cube is not None:
             cubes = [out[-1].cube]                    # "... and pick it from the belt": 'it' = the cube of the previous task
+        rel = [v for k, v in items if k == "rel"]
+        if rel and not cubes and not pickv:
+            out.append(Task("belt_step", value=-1.0 if rel[0] == "down" else 1.0, text=text_c))
+            return
+        if pickv and not cubes and belt:
+            out.append(Task("pick_belt", None, zone=zlist[-1] if zlist else None, text=text_c))     # "the cube on the conveyor"
+            return
+        if "feed" in verbs and not cubes and belt_cube_word(items):
+            out.append(Task("feed", None, value=_pos_value(items, res), text=text_c))               # "feed a cube": the next free one
+            return
         if not cubes:
             if not belt:
                 res.errors.append("which cube? say red, green or blue in '%s'" % text_c)
@@ -463,12 +644,16 @@ def _interpret(items: List[Item], text_c: str, names, zones, scene, out: List[Ta
             else:
                 res.errors.append("conveyor: say start / stop / speed / feed / pick in '%s'" % text_c)
             return
-        if pickv or (belt and zlist and "feed" not in verbs):
+        onto_b = None
+        if (pickv or ("from" in text_c.split() and "feed" not in verbs)) and on_idx and len(cubes) >= 2 and not zlist:
+            onto_b = cubes[1]                         # "pick red from the belt onto blue" / "put red from the belt on blue"
+            cubes = cubes[:1]
+        if pickv or onto_b is not None or (belt and zlist and "feed" not in verbs):
             for c in cubes:
-                out.append(Task("pick_belt", c, zone=zlist[-1] if zlist else None, text=text_c))   # zone None: a later clause may add it
+                out.append(Task("pick_belt", c, zone=zlist[-1] if zlist else None, onto=onto_b, text=text_c))   # zone None: a later clause may add it
             return
         for c in cubes:
-            out.append(Task("feed", c, text=text_c))
+            out.append(Task("feed", c, value=_pos_value(items, res), text=text_c))
         return
     # ---- "all ..." forms
     if has_all and not cubes:
@@ -524,8 +709,14 @@ def _validate(t: Task, names, zones, scene) -> List[str]:
             errs.append("unknown cube %s (valid: %s)" % (c, ", ".join("%s=%d" % (v, k) for k, v in sorted(names.items()))))
         elif scene is not None and c not in scene and t.action not in ("feed", "pick_belt"):
             errs.append("%s cube (cube %d) is not in the scene" % (names[c], c))
-    if t.action in ("place", "pick_belt") and t.zone not in zones:
+    if t.action in ("place", "pick_belt", "catch_all") and t.zone is not None and t.zone not in zones:
         errs.append("zone %s does not exist (zones %s)" % (t.zone, ", ".join(str(z) for z in zones)))
+    if t.action == "place" and t.zone is None:
+        errs.append("place needs a zone")
+    if t.action in ("pick_belt", "catch_all") and t.onto is not None and scene is not None and t.onto not in scene:
+        errs.append("%s cube (cube %d) is not in the scene" % (names.get(t.onto, "?"), t.onto))
+    if t.action in ("pick_belt", "catch_all") and t.onto is not None and t.cube == t.onto:
+        errs.append("cannot stack %s on itself" % names.get(t.cube, t.cube))
     if t.action == "stack" and t.cube == t.onto:
         errs.append("cannot stack %s on itself" % names.get(t.cube, t.cube))
     return errs
@@ -540,7 +731,7 @@ def _order(tasks: List[Task]):
         if ti.cube is None:
             continue
         for j, tj in enumerate(tasks):
-            if i != j and tj.action == "stack" and tj.onto == ti.cube and ti.action in ("place", "stack"):
+            if i != j and tj.action in ("stack", "pick_belt") and tj.onto == ti.cube and ti.action in ("place", "stack", "pick_belt"):
                 # i must come first, unless i itself is a later stack that depends on j (handled by cycle detection)
                 deps[j].add(i)
     done, order = set(), []
@@ -563,7 +754,7 @@ def _stack_heights(tasks: List[Task]) -> int:
     """Longest chain of 'stack X onto Y' links in the command (levels incl. the base cube)."""
     onto = {}
     for t in tasks:
-        if t.action == "stack":
+        if t.action == "stack" or (t.action == "pick_belt" and t.onto is not None and t.cube is not None):
             onto[t.cube] = t.onto
     best = 1
     for c in list(onto):

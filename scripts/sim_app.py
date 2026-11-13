@@ -16,7 +16,9 @@ sim.safety.EmergencyStop from that hook (hard abort, caught in the main loop). C
 with its own headless SimWorld (separate DIRECT client).
 Test hooks: XARM_APP_TEST=1 (set sliders, press Pick & Place, save screenshots to XARM_APP_SHOTS, exit),
 XARM_APP_VIEWPORT=1366x768 (force the control window size), XARM_APP_SCALE=1.0 (force the UI scale),
-XARM_APP_ESTOP_PHASE=place (press STOP NOW when the run reaches that phase), XARM_APP_SETTINGS=<file>.
+XARM_APP_ESTOP_PHASE=place (press STOP NOW when the run reaches that phase), XARM_APP_SETTINGS=<file>,
+XARM_APP_SCENARIO=<file> (scripted run: lines `cmd <text>`, `shot <name>`, `watch <phase> <name> [steps]`, `wait <s>`,
+`waitidle`, `waitfor <python expr on self>`, `set <python stmt on self>`, `click feed|belt`, `end`).
 """
 import time as _t0mod
 _T_IMPORT0 = _t0mod.perf_counter()
@@ -40,6 +42,8 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import sim_demo as sd  # noqa: E402  (adds ROOT + src/* to sys.path)
+from sim import belt_ctl as belt_ctl_mod  # noqa: E402
+from sim import belt_hints  # noqa: E402
 from sim import calib_cache as cc  # noqa: E402
 from sim import commands as cmd_mod  # noqa: E402
 from sim import health as health_mod  # noqa: E402
@@ -100,10 +104,12 @@ PROFILE_CUBES = [int(v) for v in os.environ.get("XARM_APP_START_CUBES", "1").spl
 DEG = "°"
 MIC_IDLE = ui_build.MIC_IDLE
 BELT_HELP = ("CONVEYOR\n"
-             "1. Start belt: the belt runs at the speed on the slider (0-6 cm/s).\n"
-             "2. Feed cube: puts the chosen cube at the start of the belt; it rides along.\n"
-             "3. Tick 'Pick from belt to zone N' before Feed: the arm tracks the moving cube, grasps it and places it in zone N.\n"
-             "Voice / text: 'start the conveyor', 'set belt speed to 4', 'put the red cube on the belt and catch it into zone 2'.")
+             "1. Start belt, set the speed (0-6 cm/s).\n"
+             "2. Feed now puts the chosen cube at 'Start at' on the belt; it rides along.\n"
+             "3. Auto-catch: the arm tracks every cube that arrives, grasps it and puts it in the zone, or on top of the cube, you chose.\n"
+             "4. Auto-feed puts a new cube on the belt every N seconds.\n"
+             "Everything also works by voice or text: 'start the conveyor', 'slow the belt down', 'feed a cube every 10 seconds', "
+             "'catch everything from the belt into zone 3', 'stop catching'.")
 
 
 class Cancel(Exception):
@@ -245,6 +251,15 @@ class App:
             self.zones += self.belt.add_window_overlay()
             self.belt.set_speed(self.cfg["belt"]["speed_cm_s"] / 100.0)
         self.t_belt, self.belt_acc, self.track_steps, self.test_track = time.perf_counter(), 0.0, 0, False
+        self.ctl = self.R.belt.ctl                          # conveyor settings / auto-feed / auto-catch state (sim/belt_ctl.py)
+        self.load_ctl()
+        self.hints = None                                   # 3D flow arrows / labels / grab marker (visible world only)
+        if self.belt is not None:
+            try:
+                self.hints = belt_hints.BeltHints(self.w.p, self.belt.cfg)
+            except Exception as e:                           # noqa: BLE001  (the hints are cosmetic)
+                self.tee("[belt] 3D hints off: %s" % e)
+        self.t_sched, self.scn, self.watch = 0.0, None, []
         self.pump_hook_ik()
         self.chash = self.P.calib_hash()
         box, m = self.P.ws["cube_workspace_box"], sd.S["cube_margin_m"]
@@ -350,6 +365,13 @@ class App:
                 dpg.stop_dearpygui()
             else:
                 self.w.p.disconnect()
+        if self.scn is not None and self.busy:
+            for wt in list(self.watch):
+                if self.P.phase == wt[0]:
+                    wt[3] += 1
+                    if wt[3] >= wt[2]:
+                        self.watch.remove(wt)
+                        self.take_shots(wt[1])
         if self.P.phase == "track":
             self.track_steps += 1
         if self.test and not self.test_track and self.busy and self.P.phase == "track" and self.track_steps >= 150:
@@ -444,8 +466,6 @@ class App:
             dpg.add_raw_texture(CAM_W, CAM_H, flat, format=dpg.mvFormat_Float_rgba, tag="tex_cam")
         self._flat = flat
         ui_build.build_all(self)
-        for tag in ("cb_feed", "ck_beltpick", "cb_beltzone"):
-            dpg.configure_item(tag, callback=self.on_belt_opts)
         with dpg.item_handler_registry(tag="mic_handlers"):
             dpg.add_item_activated_handler(callback=lambda: self.mic_press("button"))
             dpg.add_item_deactivated_handler(callback=lambda: self.mic_release("button"))
@@ -561,10 +581,42 @@ class App:
     def on_reset_all(self):
         self.req.append("reset")
 
-    def on_belt_opts(self):
-        inv = {v: k for k, v in self.names.items()}
-        self.cfg["belt"].update(feed_cube=inv.get(dpg.get_value("cb_feed"), 1), auto_catch=bool(dpg.get_value("ck_beltpick")),
-                                catch_zone=int(dpg.get_value("cb_beltzone")))
+    def on_belt_opts(self, *a):
+        """Any conveyor setting widget changed (dpg callback thread: plain attribute writes only)."""
+        ctl = self.ctl
+        lab = dpg.get_value("cb_feed")
+        ctl.feed_cube = ctl.FEED_ANY if lab == ui_build.FEED_ANY_LABEL else next((n for n, nm in self.names.items() if nm.title() == lab), 1)
+        ctl.feed_pos_cm = float(dpg.get_value("sl_feedpos"))
+        on = bool(dpg.get_value("ck_autofeed"))
+        if on and not ctl.auto_feed_on:
+            ctl.next_feed_t = None                           # the first cube comes right away
+        ctl.auto_feed_on = on
+        ctl.auto_feed_s = float(max(3, int(dpg.get_value("in_feedevery") or 3)))
+        ctl.auto_catch = bool(dpg.get_value("ck_autocatch"))
+        cl = dpg.get_value("cb_catch")
+        zone_labels = {"Zone %d" % z: z for z in self.R.zone_numbers}
+        if cl in zone_labels:
+            ctl.set_catch(zone=zone_labels[cl])
+        else:
+            ctl.set_catch(onto=next((n for n, nm in self.names.items() if cl == "On top of %s" % nm.title()), ctl.catch_cube))
+        self.sync_belt_cfg()
+
+    def load_ctl(self):
+        """Remembered conveyor settings -> BeltCtl (the auto-feed ON state is never remembered)."""
+        b, c = self.cfg["belt"], self.ctl
+        c.feed_cube = b["feed_cube"] if (b["feed_cube"] == 0 or b["feed_cube"] in self.names) else 1
+        c.feed_pos_cm, c.auto_feed_s, c.auto_catch = b["feed_pos_cm"], b["auto_feed_s"], b["auto_catch"]
+        c.catch_zone = b["catch_zone"] if b["catch_zone"] in self.R.zone_numbers else 1
+        c.catch_cube = b["catch_cube"] if b["catch_cube"] in self.names else 3
+        c.catch_kind = b["catch_kind"]
+
+    def sync_belt_cfg(self):
+        """BeltCtl + belt speed -> settings file."""
+        c, b = self.ctl, self.cfg["belt"]
+        b.update(feed_cube=c.feed_cube, feed_pos_cm=round(c.feed_pos_cm or 4.0, 1), auto_feed_s=c.auto_feed_s, auto_catch=c.auto_catch,
+                 catch_kind=c.catch_kind, catch_zone=c.catch_zone, catch_cube=c.catch_cube)
+        if self.belt is not None:
+            b["speed_cm_s"] = round(100 * self.belt.speed, 2)
         self.save_cfg()
 
     def typing(self):
@@ -638,9 +690,10 @@ class App:
         if self.belt is not None and self.belt.running:
             self.belt.running = False
             self.tee("[belt] stopped by STOP NOW")
+        auto = self.ctl.stop_all()
         if self.calibrated():
             self.set_status("Ready")
-        self.last_msg = ("Stopped. Queue cleared. Ready.", AMBER)
+        self.last_msg = (("Stopped. Queue cleared, belt and auto modes off. Ready." if auto else "Stopped. Queue cleared. Ready."), AMBER)
         self.tee("[stop] STOP NOW (idle): queue cleared")
 
     def after_estop(self):
@@ -656,6 +709,7 @@ class App:
             w.detach_cube()                                  # a cube in the gripper is dropped (physics settles it)
             if self.belt is not None:
                 self.belt.running = False
+            self.ctl.stop_all()
             w.advance_fast(240)
         except pb.error:
             raise
@@ -671,7 +725,7 @@ class App:
         self.after_motion()
         self.set_busy(False)
         self.set_status("Ready")
-        self.last_msg = ("STOPPED. Arm halted, queue cleared. Ready.", AMBER)
+        self.last_msg = ("STOPPED. Arm halted, queue cleared, belt and auto modes off. Ready.", AMBER)
         self.tee("[stop] STOP NOW: motion aborted, queue cleared")
         self.test_result = "STOPPED"
 
@@ -700,7 +754,20 @@ class App:
             return self.last_msg[0], self.last_msg[1], (1.0 if self.last_msg[1] == GREEN else 0.0), ""
         if not self.calibrated():
             return ("Camera calibration failed - see Details" if c["state"] in ("failed", "error") else "Not calibrated yet"), RED, 0.0, ""
+        auto = self.auto_text()
+        if auto:
+            return "Auto mode: " + auto + ". Waiting for the next cube.", ACCENT, 0.0, "auto mode on"
         return "Ready - type or say a command (hold SPACE to talk)", GREEN, 0.0, "ready"
+
+    def auto_text(self):
+        """'catching into zone 3, feeding a cube every 10 s' while the auto modes are on, else ''."""
+        c = self.ctl
+        parts = []
+        if c.auto_catch:
+            parts.append("catching into " + c.catch_label(self.names).replace("on the", "on top of the"))
+        if c.auto_feed_on:
+            parts.append("feeding %s every %g s" % ("a cube" if c.feed_cube == c.FEED_ANY else "the %s cube" % self.names.get(c.feed_cube, "?"), c.auto_feed_s))
+        return ", ".join(parts)
 
     def update_banner(self):
         txt, col, frac, ov = self.banner_state()
@@ -745,7 +812,8 @@ class App:
             ("Brain: Ollama", "ok") if col == GREEN else ("Brain: rules only", "warn"))
         b = self.belt
         belt = (("Belt: none", "off") if b is None else
-                (("Belt: %.1f cm/s  ON" % (100 * b.speed), "ok") if b.running else ("Belt: OFF", "off")))
+                (("Belt: %.1f cm/s  ON%s" % (100 * b.speed, "  auto" if self.auto_text() else ""), "ok") if b.running
+                 else ("Belt: OFF%s" % ("  auto" if self.auto_text() else ""), "off")))
         for tag, (label, lvl) in (("chip_cal", cal), ("chip_voice", voice), ("chip_brain", brain), ("chip_belt", belt)):
             self._cfg(tag, label=label)
             self._theme(tag, "chip_" + lvl)
@@ -766,10 +834,20 @@ class App:
         att = None
         if w.cube_attached is not None:
             att = next((n for n, body in w.cubes.items() if body == w.cube), None)
-        self.painter.paint_dynamic([(n, p[0], p[1], p[3], p[2], self.R.cube_set[n].rgb, n == att) for n, p in poses.items()],
-                                   (float(tcp[0]), float(tcp[1]), float(tcp[2])))
         bcfg = self.belt.cfg if self.belt is not None else None
-        on_belt = []
+        bdraw, bro = None, None
+        if bcfg is not None:
+            bc = belt_ctl_mod.belt_cubes(bcfg, {n: (p[0], p[1], p[2]) for n, p in poses.items()}, self.P.edge)
+            belt_s = {n: sc[0] for n, sc in bc.items()}
+            bro = self.ctl.readout(bcfg, belt_s, self.belt.v, self.names, self.P.edge)
+            live = self.ctl.live
+            grab = live.get("grab_xy") if live else None
+            tags = {c["n"]: ("%.0f s" % c["t_left"]) for c in bro["cubes"] if c["t_left"] is not None and 0 < c["t_left"] < 99}
+            bdraw = {"running": self.belt.running, "speed_cm_s": 100 * self.belt.speed, "phase": self.belt.phase, "grab": grab, "tags": tags}
+            if self.hints is not None:
+                self.hints.update(self.belt.running, grab)
+        self.painter.paint_dynamic([(n, p[0], p[1], p[3], p[2], self.R.cube_set[n].rgb, n == att) for n, p in poses.items()],
+                                   (float(tcp[0]), float(tcp[1]), float(tcp[2])), bdraw)
         for n in self.names:
             if n not in poses:
                 self._val("i_where_%d" % n, "not in the scene")
@@ -778,11 +856,8 @@ class App:
             others = [(k, p[0], p[1], p[2]) for k, p in poses.items() if k != n]
             wh = ui_scene.where(x, y, z, self.P.edge, self.P.table_z, self.P.ws, bcfg, others, n == att, self.names)
             self._val("i_where_%d" % n, "%s   (x %.0f, y %.0f mm)" % (wh, 1000 * x, 1000 * y))
-            if wh == "on the belt":
-                on_belt.append("%s at %.0f cm" % (self.names[n], 100 * bcfg.from_world(x, y)[0]))
         if bcfg is not None:
-            st = ("running %.1f cm/s" % (100 * self.belt.speed)) if self.belt.running else "stopped"
-            self._val("i_belt", "Belt %s.%s" % (st, ("  On it: " + ", ".join(on_belt)) if on_belt else "  Nothing on it."))
+            self.update_belt_readout(bro)
         self._val("i_last", self.last_msg[0] if self.last_msg else "-")
 
     # ------------------------------------------------------------ startup health check
@@ -908,9 +983,10 @@ class App:
         ok = (not busy) and self.calibrated() and can_calib
         dpg.configure_item("b_pick", enabled=ok)
         dpg.configure_item("b_run", enabled=ok)
-        dpg.configure_item("b_home", enabled=not busy)
-        for t in ("b_belt", "sl_belt", "b_feed", "cb_feed", "ck_beltpick", "cb_beltzone"):
+        for t in ("b_belt", "sl_belt", "b_feed", "cb_feed", "sl_feedpos"):          # manual belt controls: only while the arm is idle
             dpg.configure_item(t, enabled=(not busy) and (self.belt is not None) and (ok or t in ("b_belt", "sl_belt")))
+        for t in ("ck_autofeed", "in_feedevery", "ck_autocatch", "cb_catch"):         # the auto modes can always be switched (stop catching)
+            dpg.configure_item(t, enabled=self.belt is not None)
         dpg.configure_item("b_recal", enabled=(not busy) and can_calib)
         for t in ("b_rand", "b_centre", "b_layout", "b_savestart"):
             dpg.configure_item(t, enabled=not busy)
@@ -935,8 +1011,7 @@ class App:
         dpg.set_value("sl_x", float(np.clip(c["x"], *self.bx)))
         dpg.set_value("sl_y", float(np.clip(c["y"], *self.by)))
         dpg.set_value("sl_w", float(c["yaw"]))
-        dpg.set_value("t_sel", "Sliders move: %s cube%s" % (self.names[self.sel],
-                                                           "" if c["on"] else "  (not in scene)"))
+        dpg.set_value("t_sel", "sliders move: %s%s" % (self.names[self.sel], "" if c["on"] else " (not in scene)"))
         for n in self.names:
             dpg.bind_item_theme("cb_%d" % n, self.th["cube"][n][n == self.sel])
             dpg.set_value("ck_%d" % n, self.cs[n]["on"])
@@ -979,28 +1054,73 @@ class App:
         if self.belt is None or self.busy:
             return
         self.belt.set_speed(float(dpg.get_value("sl_belt")) / 100.0)
-        self.cfg["belt"]["speed_cm_s"] = round(100 * self.belt.speed, 2)
-        self.save_cfg()
+        self.sync_belt_cfg()
 
     def on_feed(self):
         if self.belt is None or self.busy:
             return
-        inv = {v: k for k, v in self.names.items()}
-        n = inv[dpg.get_value("cb_feed")]
-        auto = bool(dpg.get_value("ck_beltpick"))
-        zone = int(dpg.get_value("cb_beltzone"))
-        self.req.append(("feed", n, auto, zone))
+        self.req.append(("feed", None if self.ctl.feed_cube == self.ctl.FEED_ANY else self.ctl.feed_cube))
 
-    def do_feed(self, n, auto, zone):
+    def do_feed(self, n, auto=False, zone=None):
+        """Feed button: one feed task (n None = next free cube). Catching is the auto-catch mode's job, not this button's."""
         tasks = [cmd_mod.Task("feed", n, text="Feed button")]
-        if auto:
-            tasks.append(cmd_mod.Task("pick_belt", n, zone=zone, text="Feed button (auto-pick)"))
-        self.task_rows = [[t.describe(self.names), "queued", ""] for t in tasks]
-        self.refresh_tasks()
-        dpg.set_value("cmd_echo", "Understood: " + "; ".join("%d) %s" % (i + 1, t.describe(self.names)) for i, t in enumerate(tasks)))
-        dpg.configure_item("cmd_echo", show=True)
-        dpg.configure_item("cmd_err", show=False)
-        self.do_command(tasks, "Feed button", "button")
+        self.show_parse(cmd_mod.ParseResult(tasks=tasks, echo="; ".join("%d) %s" % (i + 1, t.describe(self.names)) for i, t in enumerate(tasks))))
+        self.queue_tasks(tasks, "Feed button", "button")
+
+    def belt_sched(self, now):
+        """Idle scheduler for the auto modes: catch a cube that arrived, else feed the next one when it is due. Everything
+        goes through queue_tasks (banner, STOP NOW and logs behave as for typed commands)."""
+        if now - self.t_sched < 0.4:
+            return
+        self.t_sched = now
+        c = self.ctl
+        if self.belt is None or not (c.auto_catch or c.auto_feed_on):
+            return
+        if self.busy or not self.calibrated() or self.calib["state"] == "running" or self.pending is not None or self.thinking \
+                or self.req or self.voice_state != "idle" or self.ui_req:
+            return
+        ops = self.R.belt
+        ops.ensure()
+        belt_s = {n: sc[0] for n, sc in ops.on_belt().items()}
+        task = c.due_catch(belt_s, ops.cfg.window[1], self.R.in_scene())
+        if task is None:
+            n = c.due_feed(self.w.sim_t, belt_s, ops.cfg, self.R.in_scene(), self.names, ops.blocked_cubes())
+            if n is None:
+                return
+            task = cmd_mod.Task("feed", n, text="Auto-feed")
+        self.tee("[auto] %s" % task.describe(self.names))
+        self.show_parse(cmd_mod.ParseResult(tasks=[task], echo="Auto: " + task.describe(self.names)))
+        self.queue_tasks([task], task.text, "auto")
+
+    def update_belt_readout(self, ro):
+        """Panel widgets that mirror the conveyor state (voice / text / scheduler changes show up here)."""
+        b, c = self.belt, self.ctl
+        self._val("belt_state", ("ON %.1f cm/s" % (100 * b.speed)) if b.running else "stopped")
+        self._cfg("belt_state", color=self.tok(GREEN if b.running else MUTED))
+        self._cfg("b_belt", label="Stop belt" if b.running else "Start belt")
+        self._val("sl_belt", 100 * b.speed)
+        self._val("cb_feed", ui_build.FEED_ANY_LABEL if c.feed_cube == c.FEED_ANY else self.names.get(c.feed_cube, "?").title())
+        self._val("sl_feedpos", float(c.feed_pos_cm or b.cfg.feed_s * 100))
+        self._val("ck_autofeed", bool(c.auto_feed_on))
+        self._val("in_feedevery", int(round(c.auto_feed_s)))
+        self._val("ck_autocatch", bool(c.auto_catch))
+        self._val("cb_catch", ("Zone %d" % c.catch_zone) if c.catch_kind == "zone" else "On top of %s" % self.names.get(c.catch_cube, "?").title())
+        if ro["cubes"]:
+            self._val("belt_cubes", "On the belt:  " + "   |   ".join(belt_ctl_mod.fmt_cube_line(x) for x in ro["cubes"][:2]) +
+                      (("   (+%d more)" % (len(ro["cubes"]) - 2)) if len(ro["cubes"]) > 2 else ""))
+        else:
+            self._val("belt_cubes", "Nothing on the belt. Press Feed now to put a cube on it.")
+        self._val("belt_speed", belt_ctl_mod.fmt_speed_line(ro["fit"], ro["v_true_cm_s"]))
+        live = ro["live"]
+        if live and live.get("stage") == "tracking":
+            plan = "Camera is tracking the %s cube ..." % live.get("name", "")
+        elif live and live.get("s_star_cm") is not None:
+            left = max(0.0, live["t_abs"] - self.w.sim_t)
+            plan = "Planned catch at %.1f cm, grab in %.1f s" % (live["s_star_cm"], left)
+        else:
+            plan = "Planned catch: shown when the arm starts a catch"
+        self._val("belt_plan", plan)
+        self._cfg("belt_plan", color=self.pal["accent"] if live else self.pal["muted"])
 
     def belt_idle_advance(self, now):
         """Idle belt animation: sim time follows wall time (x playback speed) while nothing else moves."""
@@ -1048,10 +1168,6 @@ class App:
                        ("k_g", "%.1f%s" % (g, DEG))):
             dpg.set_value(tag, v)
         dpg.set_value("k_phase", self.P.phase)
-        if self.belt is not None:
-            self._val("belt_state", ("running %.1f cm/s" % (100 * self.belt.speed)) if self.belt.running else "stopped")
-            self._cfg("b_belt", label="Stop belt" if self.belt.running else "Start belt")
-            self._val("sl_belt", 100 * self.belt.speed)
         self.hist_q.append((now, list(q)))
         if now - self.t_plot > 0.2:
             self.t_plot = now
@@ -1213,6 +1329,8 @@ class App:
             elif r[0] == "feed":
                 if self.calibrated() and self.calib["state"] != "running":
                     self.do_feed(*r[1:])
+            elif r[0] == "scn":
+                self.scn_action(r[1:])
             return
         if r == "random":
             x, y, yaw = self.random_pose_for(self.sel)
@@ -1392,7 +1510,7 @@ class App:
                     dpg.set_value("cmd_echo", prop.say)
                     dpg.configure_item("cmd_echo", show=True)
                     self.say(prop.say)
-                if self.test and prop.errors:
+                if self.test and prop.errors and self.scn is None:
                     self.test_result = "NOPARSE"
                 continue
             if prop.needs_confirm:
@@ -1595,6 +1713,7 @@ class App:
         self.last_msg = (("Done - %d/%d tasks OK (%.1f s)" % (n_ok, len(tasks), dt_cmd)) if ok else
                          ("Stopped after the current task - %d/%d done" % (n_ok, len(tasks)) if self.cmd_stop else
                           "Failed - %d of %d tasks done. Open Details > Log to see why." % (n_ok, len(tasks))), GREEN if ok else (AMBER if self.cmd_stop else RED))
+        self.sync_belt_cfg()
         self.tee("[command] done: %d/%d tasks SUCCESS (%.1f s)" % (
             sum(r.get("outcome") == "SUCCESS" for r in recs), len(tasks), time.perf_counter() - self.run_t0))
         self.set_busy(False)
@@ -1669,7 +1788,18 @@ class App:
             if os.environ.get("XARM_APP_TEST_VOICE") or os.environ.get("XARM_APP_NO_SCREEN"):
                 raise RuntimeError("full-desktop capture disabled for the voice test (dpg + 3d only)")
             from PIL import ImageGrab
-            ImageGrab.grab(all_screens=True).save(os.path.join(self.shots, name + "_screen.png"))
+            hws = _pb_hwnds()                                    # only the 3D window (raised for a moment): debug lines / labels
+            if not hws:                                          # are not in getCameraImage, so this is how the hints are seen
+                raise RuntimeError("no 3D window")
+            u = ctypes.windll.user32
+            u.SetWindowPos(hws[0], -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)     # HWND_TOPMOST, no move / size / activate
+            for _ in range(4):
+                self.pump(force=True)
+                time.sleep(0.08)
+            rc = wintypes.RECT()
+            u.GetWindowRect(hws[0], ctypes.byref(rc))
+            ImageGrab.grab(bbox=(rc.left, rc.top, rc.right, rc.bottom), all_screens=True).save(os.path.join(self.shots, name + "_pbwin.png"))
+            u.SetWindowPos(hws[0], -2, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)     # back to non-topmost
         except Exception as e:
             self.tee("[shot] screen failed %s" % e)
         try:
@@ -1711,6 +1841,8 @@ class App:
             if self.autoconfirm:
                 self.tee("[test] XARM_APP_AUTOCONFIRM: confirming")
                 self.confirm_pending()
+        if os.environ.get("XARM_APP_SCENARIO"):
+            return self.scenario_tick(now)
         cmd_text = os.environ.get("XARM_APP_COMMAND") or (os.environ.get("XARM_APP_TEST_VOICE") and "voice")
         if s == 0:
             if self.calibrated() and self.calib["state"] != "running" and not self.busy:
@@ -1776,6 +1908,83 @@ class App:
                 self.tee("[test] report: %s" % self.report_msg)
             self.test_stage = 4
 
+    # ------------------------------------------------------------ scripted scenario (test hook)
+    def scn_action(self, a):
+        if a[0] == "feed":
+            self.on_feed()
+        elif a[0] == "belt":
+            self.on_belt_toggle()
+
+    def scenario_tick(self, now):
+        if self.scn is None:
+            self.scn = self.scenario_gen(os.environ["XARM_APP_SCENARIO"])
+        try:
+            next(self.scn)
+        except StopIteration:
+            self.test_result, self.test_stage = "SUCCESS", 4
+        except Exception as e:                                   # noqa: BLE001
+            self.tee("[scn] ERROR %s: %s" % (type(e).__name__, e))
+            self.tee(traceback.format_exc())
+            self.test_result, self.test_stage = "FAIL", 4
+
+    def scn_settled(self):
+        return not (self.busy or self.req or self.thinking or self.pending is not None or self.think_q or self.ui_req)
+
+    def scenario_gen(self, path):
+        with open(path, encoding="utf-8") as f:
+            lines = [ln.strip() for ln in f if ln.strip() and not ln.strip().startswith("#")]
+        while not (self.calibrated() and self.calib["state"] != "running" and self.scn_settled()):
+            yield
+        self.on_health_close()
+        nums = [int(v) for v in os.environ.get("XARM_APP_CUBES", "1,2,3").split(",")]
+        for n in self.names:                                     # cubes in the scene, at their start spots
+            if (n in nums) != self.cs[n]["on"]:
+                self.req.append(("toggle", n, n in nums))
+        while not self.scn_settled():
+            yield
+        for ln in lines:
+            op, _, arg = ln.partition(" ")
+            self.tee("[scn] > %s" % ln)
+            if op == "cmd":
+                self.submit_command(arg, "text")
+                t0 = time.perf_counter()
+                yield
+                while not self.scn_settled():
+                    yield
+                self.tee("[scn] result: %s" % (self.last_msg[0] if self.last_msg else "-"))
+            elif op == "shot":
+                for _ in range(8):                               # let the throttled widgets (0.1 s) catch up before capturing
+                    self.pump(force=True)
+                    time.sleep(0.12)
+                self.take_shots(arg)
+            elif op == "watch":
+                ph, name, *rest = arg.split()
+                self.watch.append([ph, name, int(rest[0]) if rest else 20, 0])
+            elif op == "wait":
+                t_end = time.perf_counter() + float(arg)
+                while time.perf_counter() < t_end:
+                    yield
+            elif op == "waitidle":
+                while not self.scn_settled():
+                    yield
+            elif op == "waitfor":
+                t_end = time.perf_counter() + 300
+                while not eval(arg, {"self": self, "np": np}):
+                    if time.perf_counter() > t_end:
+                        raise RuntimeError("waitfor timeout: " + arg)
+                    yield
+            elif op == "set":
+                exec(arg, {"self": self, "np": np})
+            elif op == "click":
+                self.req.append(("scn", arg))
+                yield
+                while not self.scn_settled():
+                    yield
+            elif op == "end":
+                break
+            yield
+        self.tee("[scn] done; catches recorded: %d" % len(self.R.belt.catches))
+
     def set_sliders(self, x, y, yaw_deg):
         self.set_cube_state(self.sel, x, y, yaw_deg)
 
@@ -1795,6 +2004,8 @@ class App:
                     except EmergencyStop:
                         self.after_estop()
                 if not self.busy:
+                    self.belt_sched(now)
+                if not self.busy:
                     self.belt_idle_advance(now)
                     tf = time.perf_counter()
                     self.cube_follow()
@@ -1813,7 +2024,7 @@ class App:
                         return 2
                     if self.test_stage == 4:
                         return 0 if self.test_result in ("SUCCESS", "STOPPED") else 2
-                    if now - self.t_start > 600:
+                    if now - self.t_start > (1800 if os.environ.get("XARM_APP_SCENARIO") else 600):
                         self.tee("[test] timeout")
                         return 3
                 el = time.perf_counter() - tl

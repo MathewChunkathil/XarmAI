@@ -55,7 +55,7 @@ def test_stack_order_validated():
 
 
 def test_belt_speed_and_pick():
-    p = eng(Fake([{"action": "belt_speed", "value": 4.5}])).understand("speed the belt up a bit", ctx())
+    p = eng(Fake([{"action": "belt_speed", "value": 4.5}])).understand("make the conveyor roughly one and a half times as fast", ctx())
     assert p.ok and p.tasks[0].value == 4.5
     p = eng(Fake([{"action": "pick_belt", "cube": 1, "zone": 3}])).understand("get the red one off the belt into 3", ctx())
     assert p.ok and p.tasks[0].action == "pick_belt" and p.tasks[0].zone == 3
@@ -140,7 +140,7 @@ def _live():
     ("could you move the green one over to the second zone", lambda t: [(x.action, x.cube, x.zone) for x in t] == [("place", 2, 2)]),
     ("tidy everything into the second area", lambda t: sorted((x.cube, x.zone) for x in t if x.action == "place") == [(1, 2), (2, 2), (3, 2)]),
     ("get the red one off the belt and drop it in 3", lambda t: [(x.action, x.cube, x.zone) for x in t] == [("pick_belt", 1, 3)]),
-    ("speed the belt up a bit", lambda t: len(t) == 1 and t[0].action == "belt_speed" and 3.0 < t[0].value <= 6.0),
+    ("make the conveyor roughly one and a half times as fast", lambda t: len(t) == 1 and t[0].action == "belt_speed" and 3.0 < t[0].value <= 6.0),
 ])
 def test_live_ollama(text, check):
     cfg = it.load_config()

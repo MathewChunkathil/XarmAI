@@ -30,6 +30,12 @@ HELP_TEXT = (
     "  start the conveyor, reset the cubes. Spoken commands are always\n"
     "  confirmed first (Yes / No or Y / N).\n"
     "\n"
+    "CONVEYOR (every control also works by voice)\n"
+    "  start the belt / slow the belt down / set belt speed to 4\n"
+    "  feed the red cube [at 12 cm] / feed a cube every 10 seconds\n"
+    "  pick the cube on the conveyor and place it on the blue cube\n"
+    "  catch everything from the belt into zone 3 / stop catching\n"
+    "\n"
     "STATUS COLOURS\n"
     "  green = OK   amber = waiting / warning   red = problem\n"
     "\n"
@@ -152,6 +158,11 @@ def _talk(app, dpg):
                     tg = "ex_%d" % (row + k)
                     btn(app, dpg, lab, tg, app.on_example, (lambda L: L["left"].w / app.U / 2 - 22) if k == 0 else -1, 28,
                         app.th["ghost"], user=cmdtxt)
+        with dpg.group(horizontal=True):
+            btn(app, dpg, "Pick & Place", "b_pick", lambda: app.req.append("pick"), 104, 30, app.th["primary"])
+            text(app, dpg, "selected cube to zone", "muted")
+            dpg.add_combo(("1", "2", "3"), default_value="1", tag="cb_zone", width=48)
+            size(app, "cb_zone", 48, None)
         text(app, dpg, "No tasks yet. Type or say a command, or click an example above.", "muted", tag="t_empty", wrap=0)
         with dpg.child_window(width=-1, height=-1, border=False, tag="c_tasks"):
             with dpg.table(tag="t_task", header_row=True, row_background=True, borders_innerH=True,
@@ -189,7 +200,8 @@ def _info(app, dpg):
             c = z["color_rgb"]
             dpg.add_text("ZONE %d  place zone" % z["number"], color=tuple(c))
         text(app, dpg, "PICK ZONE  where cubes start", "muted")
-        text(app, dpg, "BELT  amber frame = catch window", "muted")
+        text(app, dpg, "BELT  amber frame = catch window, arrows = flow", "muted", wrap=0)
+        text(app, dpg, "PINK RING  where the arm will grab", "muted", wrap=0)
         dpg.add_spacer(height=4)
         title(app, dpg, "Last command")
         text(app, dpg, "-", "soft", tag="i_last", wrap=0)
@@ -197,7 +209,10 @@ def _info(app, dpg):
 
 def _cubes(app, dpg):
     with panel(app, dpg, "p_cubes", no_scrollbar=False):
-        title(app, dpg, "Cubes")
+        with dpg.group(horizontal=True):
+            text(app, dpg, "CUBES", "accent")
+            text(app, dpg, "sliders move: red", "muted", tag="t_sel")
+        dpg.add_separator()
         with dpg.group(horizontal=True):
             for n in app.names:
                 with dpg.group():
@@ -206,7 +221,6 @@ def _cubes(app, dpg):
                     dpg.bind_item_theme(b, app.th["cube"][n][n == app.sel])
                     dpg.add_checkbox(label="in scene", tag="ck_%d" % n, default_value=app.cs[n]["on"], callback=app.on_toggle,
                                      user_data=n)
-        text(app, dpg, "Sliders move: red cube", "muted", tag="t_sel")
         for lab, tag, rng, dv, fmt in (("X", "sl_x", app.bx, 0.5 * sum(app.bx), "%.0f mm"),
                                        ("Y", "sl_y", app.by, 0.5 * sum(app.by), "%.0f mm"),
                                        ("Yaw", "sl_w", (-180, 180), 0.0, "%.0f " + DEG)):
@@ -225,15 +239,22 @@ def _cubes(app, dpg):
             btn(app, dpg, "Reset all cubes  (R)", "b_reset", app.on_reset_all, lambda L: 0.5 * L["cubes"].w / app.U - 16, 32,
                 app.th["primary"])
             btn(app, dpg, "Save as start", "b_savestart", app.on_save_start, -1, 32, app.th["ghost"])
-        with dpg.group(horizontal=True):
-            btn(app, dpg, "Pick & Place", "b_pick", lambda: app.req.append("pick"), 104, 32, app.th["primary"])
-            text(app, dpg, "zone", "muted")
-            dpg.add_combo(("1", "2", "3"), default_value="1", tag="cb_zone", width=54)
-            size(app, "cb_zone", 54, None)
-            btn(app, dpg, "Home", "b_home", lambda s, a, u: app.req.append(u), -1, 32, app.th["ghost"], user="home")
+
+
+FEED_ANY_LABEL = "Next free"
+
+
+def feed_labels(names):
+    return [FEED_ANY_LABEL] + [names[n].title() for n in names]
+
+
+def catch_labels(zone_numbers, names):
+    return ["Zone %d" % z for z in zone_numbers] + ["On top of %s" % names[n].title() for n in names]
 
 
 def _belt(app, dpg):
+    """Conveyor panel. Every setting here is also a voice / text command (see the help text); the readout is live."""
+    b = app.cfg["belt"]
     with panel(app, dpg, "p_belt", no_scrollbar=False):
         with dpg.group(horizontal=True):
             text(app, dpg, "CONVEYOR", "accent")
@@ -243,20 +264,33 @@ def _belt(app, dpg):
                 dpg.add_text(app.BELT_HELP, wrap=int(app.U * 340))
         dpg.add_separator()
         with dpg.group(horizontal=True):
-            btn(app, dpg, "Start belt", "b_belt", app.on_belt_toggle, 104, 28, app.th["primary"])
+            btn(app, dpg, "Start belt", "b_belt", app.on_belt_toggle, 96, 28, app.th["primary"])
             dpg.add_slider_float(tag="sl_belt", min_value=0.0, max_value=6.0, format="%.1f cm/s", width=-1,
-                                 default_value=app.cfg["belt"]["speed_cm_s"], callback=app.on_belt_speed)
+                                 default_value=b["speed_cm_s"], callback=app.on_belt_speed)
         with dpg.group(horizontal=True):
             text(app, dpg, "Feed", "muted")
-            dpg.add_combo(tuple(app.names[n] for n in app.names), default_value=app.names.get(app.cfg["belt"]["feed_cube"], app.names[1]),
-                          tag="cb_feed", width=86)
-            size(app, "cb_feed", 86, None)
-            btn(app, dpg, "Feed cube", "b_feed", app.on_feed, -1, 28, app.th["ghost"])
+            dpg.add_combo(feed_labels(app.names), default_value=FEED_ANY_LABEL if b["feed_cube"] == 0 else app.names.get(b["feed_cube"], app.names[1]).title(),
+                          tag="cb_feed", width=84, callback=app.on_belt_opts)
+            size(app, "cb_feed", 84, None)
+            btn(app, dpg, "Feed now", "b_feed", app.on_feed, -1, 28, app.th["ghost"])
         with dpg.group(horizontal=True):
-            dpg.add_checkbox(label="Pick from belt to zone", tag="ck_beltpick", default_value=app.cfg["belt"]["auto_catch"])
-            dpg.add_combo(("1", "2", "3"), default_value=str(app.cfg["belt"]["catch_zone"]), tag="cb_beltzone", width=-1)
+            text(app, dpg, "Start at", "muted")
+            dpg.add_slider_float(tag="sl_feedpos", min_value=3.0, max_value=24.0, format="%.0f cm from the feed end", width=-1,
+                                 default_value=b["feed_pos_cm"], callback=app.on_belt_opts)
+        with dpg.group(horizontal=True):
+            dpg.add_checkbox(label="Auto-feed every", tag="ck_autofeed", default_value=False, callback=app.on_belt_opts)
+            dpg.add_input_int(tag="in_feedevery", default_value=int(round(b["auto_feed_s"])), min_value=3, max_value=600, min_clamped=True,
+                              max_clamped=True, step=0, width=48, callback=app.on_belt_opts)
+            size(app, "in_feedevery", 48, None)
+            text(app, dpg, "s", "muted")
+        with dpg.group(horizontal=True):
+            dpg.add_checkbox(label="Auto-catch", tag="ck_autocatch", default_value=b["auto_catch"], callback=app.on_belt_opts)
+            dpg.add_combo(catch_labels(app.R.zone_numbers, app.names), default_value="Zone 1", tag="cb_catch", width=-1,
+                          callback=app.on_belt_opts)
         dpg.add_separator()
-        text(app, dpg, "-", "soft", tag="i_belt", wrap=0)
+        text(app, dpg, "-", "soft", tag="belt_cubes", wrap=0)
+        text(app, dpg, "-", "soft", tag="belt_speed", wrap=0)
+        text(app, dpg, "-", "muted", tag="belt_plan", wrap=0)
 
 
 def _last(app, dpg):
@@ -295,7 +329,15 @@ TIPS = {"b_estop": "Halts the arm right now and clears the queue. Same as the Es
         "b_report": "Build a PDF with the numbers of this session's runs and open it.",
         "b_hc": "Switch between the normal and the high-contrast colours.",
         "chip_voice": "Click for the startup check.", "chip_brain": "Click for the startup check.",
-        "chip_cal": "Click for the startup check.", "chip_belt": "Conveyor state. The controls are on the right."}
+        "chip_cal": "Click for the startup check.", "chip_belt": "Conveyor state. The controls are on the right.",
+        "b_belt": "Start or stop the belt. Voice: 'start the belt', 'stop the belt'.",
+        "sl_belt": "Belt speed 0-6 cm/s. Voice: 'set belt speed to 4', 'slow the belt down', 'speed up the belt'.",
+        "cb_feed": "Which cube Feed now and Auto-feed put on the belt. 'Next free' takes the next cube that is not on the belt.",
+        "b_feed": "Put the chosen cube on the belt now. Voice: 'feed the red cube'.",
+        "sl_feedpos": "Where on the belt a fed cube starts. Voice: 'feed the red cube at 12 cm'.",
+        "ck_autofeed": "Feed a cube again and again. Voice: 'feed a cube every 10 seconds', 'stop feeding'.",
+        "ck_autocatch": "The arm catches every cube that arrives on the belt. Voice: 'catch everything from the belt into zone 3', 'stop catching'.",
+        "cb_catch": "Where caught cubes go: a place zone, or on top of another cube."}
 
 
 def _tips(app, dpg):
@@ -473,6 +515,6 @@ def apply_layout(app, vw, vh):
     # health popup centred
     pw_, ph_ = int(520 * U), int(405 * U)
     dpg.configure_item("health_win", width=pw_, height=ph_, pos=[max(0, (vw - pw_) // 2), max(0, int(vh * 0.2))])
-    dpg.configure_item("help_win", width=int(540 * U), height=int(500 * U), pos=[max(0, (vw - int(540 * U)) // 2), int(vh * 0.12)])
+    dpg.configure_item("help_win", width=int(540 * U), height=int(610 * U), pos=[max(0, (vw - int(540 * U)) // 2), int(vh * 0.12)])
     app.layout_key = (vw, vh, app.f, app.details_open)
     return L

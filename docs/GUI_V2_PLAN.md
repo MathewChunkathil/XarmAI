@@ -1,4 +1,4 @@
-# GUI v2 plan — STATUS: Phase 1 done (core screen). Phases 2-7 open.
+# GUI v2 plan — STATUS: Phase 2 done (conveyor). Phases 3-7 open.
 
 SIMULATION ONLY. Nothing here is built yet. Mark each item OK / change / drop.
 

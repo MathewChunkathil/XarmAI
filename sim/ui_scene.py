@@ -102,14 +102,19 @@ class ScenePainter:
             wb = self.bcfg.window_box()
             b = v.box_px(wb["x_m"], wb["y_m"])
             d.draw_rectangle((b[0], b[1]), (b[2], b[3]), color=P["amber"], fill=(0, 0, 0, 0), parent=L)
-            n = 4                                                      # flow arrows
-            for k in range(n):
-                s = self.bcfg.length * (k + 0.5) / n
-                p0 = v.to_px(*self.bcfg.to_world(s - 0.025, 0.0))
-                p1 = v.to_px(*self.bcfg.to_world(s + 0.025, 0.0))
-                d.draw_arrow(p1, p0, color=P["belt_arrow"], size=max(5, int(0.016 * w)), thickness=1.5, parent=L)
-            tp = v.to_px(*self.bcfg.to_world(self.bcfg.length * 0.5, 0.0))
-            d.draw_text((a[0] + 4, a[3] + 1), "BELT", size=fs, color=P["muted"], parent=L)
+            # flow arrows are drawn in the dynamic layer (they move with the belt); static labels here
+            lfs = max(11, int(0.032 * w))
+            tw = 5 * lfs * 0.62
+            yc = 0.5 * (b[1] + b[3])                                              # label left of the window, with a short leader
+            d.draw_rectangle((b[0] - tw - 9, yc - lfs * 0.7), (b[0] - 3, yc + lfs * 0.7), color=(0, 0, 0, 0), fill=tuple(P["map_bg"]) + (225,), parent=L)
+            d.draw_text((b[0] - tw - 6, yc - lfs * 0.55), "CATCH", size=lfs, color=P["amber"], parent=L)
+            d.draw_line((b[0] - 3, yc), (b[0] + 1, yc), color=P["amber"], thickness=1.5, parent=L)
+            fx, fy = v.to_px(*self.bcfg.to_world(0.0, 0.0))                      # feed end (s = 0)
+            ex, ey = v.to_px(*self.bcfg.to_world(self.bcfg.length, 0.0))         # end stop (s = L)
+            d.draw_text((fx - 4 * lfs * 0.42, fy - lfs - 2), "FEED", size=lfs, color=P["muted"], parent=L)
+            d.draw_line((ex - 0.5 * self.bcfg.width * v.s, ey), (ex + 0.5 * self.bcfg.width * v.s, ey), color=tuple(P["endstop"]) + (255,),
+                        thickness=3, parent=L)
+            d.draw_text((ex - 8 * lfs * 0.29, ey + 3), "END STOP", size=lfs, color=tuple(P["endstop"]) + (255,), parent=L)
         bx_, by_ = v.to_px(0.0, 0.0)                                   # robot base
         d.draw_circle((bx_, by_), max(6, 0.045 * v.s), color=P["accent"], fill=(64, 150, 255, 90), thickness=2, parent=L)
         d.draw_text((bx_ + 0.055 * v.s, by_ - 0.03 * v.s), "ROBOT", size=fs, color=P["accent"], parent=L)
@@ -121,23 +126,64 @@ class ScenePainter:
                          thickness=1.5, parent=layer)
         d.draw_text((u0 + 4, v0 + 2), label, size=fs, color=tuple(rgb) + (255,), parent=layer)
 
-    def paint_dynamic(self, cubes, tcp=None):
-        """cubes: [(n, x, y, yaw, z, rgb, attached)]; tcp: (x, y, z) or None. Redraws only when something changed."""
+    def paint_dynamic(self, cubes, tcp=None, belt=None):
+        """cubes: [(n, x, y, yaw, z, rgb, attached)]; tcp: (x, y, z) or None. belt: None or dict(running, speed_cm_s, phase,
+        grab=(x, y) | None, tags={cube: "8 s"}) = flow arrows, speed label, predicted grab point, time-left labels.
+        Redraws only when something changed."""
+        bkey = None if belt is None else (bool(belt["running"]), round(belt["speed_cm_s"], 1), round(belt["phase"] / 0.003),
+                                          None if not belt.get("grab") else (round(belt["grab"][0], 3), round(belt["grab"][1], 3)),
+                                          tuple(sorted((belt.get("tags") or {}).items())))
         key = (tuple((c[0], round(c[1], 3), round(c[2], 3), round(c[3], 2), round(c[4], 3), c[6]) for c in cubes),
-               None if tcp is None else (round(tcp[0], 3), round(tcp[1], 3), round(tcp[2], 2)))
+               None if tcp is None else (round(tcp[0], 3), round(tcp[1], 3), round(tcp[2], 2)), bkey)
         if key == self._dyn_key or self.view is None:
             return
         self._dyn_key = key
         d, v, L = self.dpg, self.view, self.layer_dyn
         d.delete_item(L, children_only=True)
+        if belt is not None and self.bcfg is not None:
+            self._belt_dynamic(L, belt)
         if tcp is not None:                                            # arm: line base -> gripper
             b = v.to_px(0.0, 0.0)
             t = v.to_px(tcp[0], tcp[1])
             d.draw_line(b, t, color=(64, 150, 255, 150), thickness=max(2.0, 0.012 * v.s), parent=L)
             d.draw_circle(t, max(5, 0.028 * v.s), color=(255, 255, 255, 230), fill=(64, 150, 255, 120), thickness=2, parent=L)
         fs = max(11, int(0.045 * v.s * 0.5 + 8))
+        tags = (belt or {}).get("tags") or {}
         for n, x, y, yaw, z, rgb, att in sorted(cubes, key=lambda c: c[4]):       # low cubes first, stacked on top
             pts = v.square_px(x, y, yaw, self.edge)
             d.draw_polygon(pts + [pts[0]], color=tuple(self.pal["cube_edge"]) + (235,), fill=tuple(rgb) + (235,), thickness=2 if att else 1.5, parent=L)
             cx, cy = v.to_px(x, y)
             d.draw_text((cx - 0.3 * fs, cy - 0.55 * fs), str(n), size=fs, color=(255, 255, 255, 255), parent=L)
+            if n in tags:                                                  # time left before the end stop
+                d.draw_text((cx + 0.045 * v.s, cy - 0.3 * fs), tags[n], size=max(11, int(fs * 0.8)), color=tuple(self.pal["amber"]) + (255,), parent=L)
+
+    def _belt_dynamic(self, L, belt):
+        """Flow arrows (move with the belt, dim when stopped), speed label, predicted grab point."""
+        d, v, c = self.dpg, self.view, self.bcfg
+        P = self.pal
+        run = bool(belt["running"])
+        col = tuple(P["belt_arrow"]) + ((235,) if run else (90,))
+        pitch = 0.0725
+        k = 0
+        s = (belt["phase"] % pitch) if run else 0.5 * pitch
+        while s < c.length:
+            s0, s1 = max(0.0, s - 0.022), min(c.length, s + 0.022)
+            if s1 - s0 > 0.02:
+                p0, p1 = v.to_px(*c.to_world(s0, 0.0)), v.to_px(*c.to_world(s1, 0.0))
+                d.draw_arrow(p1, p0, color=col, size=max(5, int(0.016 * v.w)), thickness=1.5, parent=L)
+            s += pitch
+            k += 1
+        lfs = max(11, int(0.032 * v.w))
+        u0, v0, u1, v1 = v.box_px(c.box["x_m"], c.box["y_m"])
+        txt = ("BELT %.1f cm/s" % belt["speed_cm_s"]) if run else "BELT stopped"
+        d.draw_text(((u0 + u1) / 2 - len(txt) * lfs * 0.29, v1 + lfs + 5), txt, size=lfs,
+                    color=tuple(P["text"] if run else P["muted"]) + (255,), parent=L)
+        g = belt.get("grab")
+        if g:                                                              # predicted grab point: ring + cross + label
+            gx, gy = v.to_px(g[0], g[1])
+            r = max(7, 0.03 * v.s)
+            gc = tuple(P["grab"]) + (255,)
+            d.draw_circle((gx, gy), r, color=gc, thickness=2.5, parent=L)
+            d.draw_line((gx - 1.5 * r, gy), (gx + 1.5 * r, gy), color=gc, thickness=1.5, parent=L)
+            d.draw_line((gx, gy - 1.5 * r), (gx, gy + 1.5 * r), color=gc, thickness=1.5, parent=L)
+            d.draw_text((gx - 1.7 * r, gy + 1.3 * r), "GRAB", size=max(11, int(0.034 * v.w)), color=gc, parent=L)

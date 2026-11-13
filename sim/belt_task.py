@@ -12,9 +12,15 @@ Pick-from-belt flow (TaskRunner task "pick_belt"):
      -> TRACKING descent (Cartesian line whose target moves with the estimated velocity) -> close the gripper while
      tracking -> kinematic attach -> lift with the belt velocity blended to zero -> normal place to the commanded zone.
   Abort -> MISSED when the pick window is passed, the cube would hit the end stop, or IK / limits fail.
+  Targets: a place zone, OR on top of another cube (belt pick -> stack). task.cube None = "the cube on the conveyor".
+Every catch also writes a structured record (BeltOps.catches, results/<out>/belt_catches/*.json) for the PDF report:
+camera frames, line-fit numbers, intercept time parts, tracking-equation inputs, final contact error.
 Honesty: perception uses only ESTIMATED K / T_base_cam; true poses are used for scoring only; all belt numbers are PLACEHOLDER.
 """
+import datetime
+import json
 import math
+import os
 import time
 from typing import Dict, List, Optional
 
@@ -26,6 +32,7 @@ from candidate_evaluator.generate import pose_to_matrix
 from candidate_evaluator.ik_backend import joint_margin
 from cube_perception import cube_yaw, estimate_cube_pose, fold_yaw, identify_cubes, median_pose, to_base
 from sim import trajectory as traj
+from sim.belt_ctl import BeltCtl, belt_cubes, step_speed_cm_s
 from sim.pyb_world import Tinv
 
 BELT = {
@@ -36,6 +43,17 @@ BELT = {
 }
 
 
+def _jsonable(o):
+    """json.dump default=: numpy scalars / arrays -> plain Python."""
+    if isinstance(o, np.generic):
+        return o.item()
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    if isinstance(o, (set, tuple)):
+        return list(o)
+    return str(o)
+
+
 # ----------------------------------------------------------------------------- pure helpers (unit tested)
 def fit_track(ts, xy, cfg, outlier_m=BELT["outlier_mm"] / 1000.0):
     """Least-squares linear motion of a cube from per-frame base-frame positions.
@@ -43,7 +61,7 @@ def fit_track(ts, xy, cfg, outlier_m=BELT["outlier_mm"] / 1000.0):
     ts (n,) sim times [s], xy (n,2) metres. The belt DIRECTION is the installation geometry of the lane (config); the
     belt SPEED is estimated: s_i = s0 + v (t_i - t_mean) along the flow (least squares, leave-one-out rejection of frames more than 2.5 mm off the line), the lateral
     position c is the mean (no lateral motion). -> dict(v_s, sigma_v, rms, n_used, s_ref, c_ref, x_ref, y_ref, t_ref,
-    mask, v_xy_unconstrained) with the reference time t_ref = last frame time. sigma_v = residual sigma / sqrt(sum (t - t_mean)^2)
+    mask, v_xy_unconstrained, s0 (= s at t_mean), t_mean, resid / s_obs / c_obs per frame) with the reference time t_ref = last frame time. sigma_v = residual sigma / sqrt(sum (t - t_mean)^2)
     (n - 2 degrees of freedom)."""
     ts = np.asarray(ts, float)
     xy = np.asarray(xy, float)
@@ -87,7 +105,8 @@ def fit_track(ts, xy, cfg, outlier_m=BELT["outlier_mm"] / 1000.0):
     cx, *_ = np.linalg.lstsq(A2, xy[mask, 0], rcond=None)
     cy, *_ = np.linalg.lstsq(A2, xy[mask, 1], rcond=None)
     return {"v_s": float(coef[1]), "sigma_v": float(sigma_v), "rms": rms, "n_used": m, "s_ref": s_ref, "c_ref": c_ref,
-            "x_ref": x_ref, "y_ref": y_ref, "t_ref": t_ref, "mask": mask, "v_xy_unconstrained": (float(cx[1]), float(cy[1]))}
+            "x_ref": x_ref, "y_ref": y_ref, "t_ref": t_ref, "mask": mask, "v_xy_unconstrained": (float(cx[1]), float(cy[1])),
+            "s0": float(coef[0]), "t_mean": float(tm), "resid": res, "s_obs": s, "c_obs": c}
 
 
 def ray_plane_xy(T_base_cam, T_cam_cube, z_plane):
@@ -117,6 +136,11 @@ class BeltOps:
         self.P = R.P
         self.w = R.w
         self.cfg = None
+        self.ctl = BeltCtl()                       # panel settings + auto-feed / auto-catch state (sim/belt_ctl.py)
+        self.catches: List[dict] = []              # structured per-catch records (kept in memory + written to results)
+        self.cur: Optional[dict] = None            # the record of the catch in progress
+        self.session = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.catch_path: Optional[str] = None
 
     # ------------------------------------------------------------------ setup / simple ops
     def ensure(self):
@@ -144,6 +168,34 @@ class BeltOps:
             w.set_gripper(0.0)
             w.set_arm(self.cfg.park_q)
 
+    def poses_true(self):
+        w = self.w
+        out = {}
+        for n in w.cubes:
+            T = w.cube_pose_true(n)
+            out[n] = (float(T[0, 3]), float(T[1, 3]), float(T[2, 3]))
+        return out
+
+    def on_belt(self):
+        """{cube: (s, c)} of the cubes resting on the belt (TRUE poses: scheduling / UI state, not perception)."""
+        self.ensure()
+        return belt_cubes(self.cfg, self.poses_true(), self.R.edge)
+
+    def blocked_cubes(self):
+        """Cubes that are in a stack (on top of / under another cube): never fed or caught by the schedulers."""
+        sup = self.R.support
+        return {k for k, v in sup.items() if v is not None} | {v for v in sup.values() if v is not None}
+
+    def cube_on_belt(self):
+        """'the cube on the conveyor': the one furthest along that can still be caught (else the furthest)."""
+        bc = self.on_belt()
+        if not bc:
+            raise TaskError("no cube on the conveyor (feed one first, e.g. 'feed the red cube')")
+        s_end = self.cfg.window[1]
+        ok = {n: sc for n, sc in bc.items() if sc[0] <= s_end}
+        pool = ok or bc
+        return max(pool, key=lambda n: pool[n][0])
+
     def set_running(self, on):
         belt = self.ensure()
         belt.running = bool(on)
@@ -162,6 +214,29 @@ class BeltOps:
         elif task.action == "belt_stop":
             belt.running = False
             rec["detail"] = "belt stopped"
+        elif task.action == "belt_step":
+            old = 100 * belt.speed
+            belt.set_speed(step_speed_cm_s(old, task.value, 100 * belt.cfg.speed_max) / 100.0)
+            rec["detail"] = "belt %s: %.1f -> %.1f cm/s%s" % ("slower" if task.value < 0 else "faster", old, 100 * belt.speed,
+                                                              "" if belt.running else " (belt stopped)")
+        elif task.action == "feed_every":
+            self.ctl.start_auto_feed(task.value, task.cube, self.w.sim_t)
+            rec["detail"] = "auto-feed on: %s every %g s%s" % (
+                self.R.names[task.cube] + " cube" if task.cube else "the next free cube", task.value,
+                "" if belt.running else " (belt is stopped: say 'start the belt')")
+        elif task.action == "feed_stop":
+            was = self.ctl.auto_feed_on
+            self.ctl.auto_feed_on = False
+            rec["detail"] = "auto-feed off" if was else "auto-feed was already off"
+        elif task.action == "catch_all":
+            self.ctl.set_catch(task.zone, task.onto)
+            self.ctl.auto_catch = True
+            rec["detail"] = "auto-catch on: every cube on the belt goes %s%s" % (
+                self.ctl.catch_label(self.R.names), "" if belt.running else " (belt is stopped: say 'start the belt')")
+        elif task.action == "catch_stop":
+            was = self.ctl.auto_catch
+            self.ctl.auto_catch = False
+            rec["detail"] = "auto-catch off" if was else "auto-catch was already off"
         else:
             belt.set_speed(task.value / 100.0)
             rec["detail"] = "belt speed set to %.1f cm/s%s" % (100 * belt.speed, "" if belt.running else " (belt stopped)")
@@ -175,20 +250,38 @@ class BeltOps:
         self.ensure()
         cfg = self.cfg
         n = task.cube
+        if n is None:                            # "feed a cube": the next free one
+            n = self.ctl.pick_feed_cube(self.on_belt().keys(), w.cubes, R.names, self.blocked_cubes(), want=BeltCtl.FEED_ANY)
+            if n is None:
+                raise TaskError("no free cube to feed: every cube is on the belt or in a stack. Catch or reset a cube first")
+        if n in self.blocked_cubes():
+            raise TaskError("%s cube is in a stack: it cannot be fed (reset the cubes first)" % R.names[n])
+        pos_cm = task.value if task.value else self.ctl.feed_pos_cm
+        feed_s = (pos_cm / 100.0) if pos_cm else cfg.feed_s
+        if not (0.03 <= feed_s <= cfg.length - 0.06):
+            raise TaskError("start point %.1f cm is outside the belt. Choose a point between %.0f and %.0f cm" % (100 * feed_s, 3, 100 * (cfg.length - 0.06)))
+        busy_s = [sc[0] for k, sc in self.on_belt().items() if k != n]
+        if any(abs(s_ - feed_s) < 0.07 for s_ in busy_s):
+            raise TaskError("the start of the belt is busy because a cube is still there. Wait until it moves on, or pick another start point")
         self.to_park()                           # the arm waits at the belt side BEFORE the cube appears
         if n in w.cubes:
             R.remove_cube(n)
         c = float(P.rng.uniform(-cfg.feed_cross, cfg.feed_cross))
-        x, y = cfg.to_world(cfg.feed_s, c)
+        x, y = cfg.to_world(feed_s, c)
         yaw = float(P.rng.uniform(-math.pi, math.pi))
         w.spawn_cube(x, y, yaw, number=n, z=cfg.rest_z + 0.002)
         R.rec[n] = {"x": x, "y": y, "z": cfg.rest_z, "yaw": yaw, "src": "fed on the belt at the feed end (the belt moves it)",
                     "zone": None}
         R.release_supports(n)
+        self.ctl.mark_fed(n, w.sim_t)
+        if task.value:                           # "feed the red cube at 12 cm": the panel settings follow the voice command
+            self.ctl.feed_pos_cm = float(task.value)
+        if task.cube is not None and not self.ctl.auto_feed_on:       # (auto-feed keeps its own choice)
+            self.ctl.feed_cube = n
         Tt = w.cube_pose_true(n)
-        rec.update(true_x=Tt[0, 3], true_y=Tt[1, 3], true_yaw_deg=math.degrees(cube_yaw(Tt)),
+        rec.update(true_x=Tt[0, 3], true_y=Tt[1, 3], true_yaw_deg=math.degrees(cube_yaw(Tt)), cube=n, cube_name=R.names[n],
                    outcome="SUCCESS", detail="%s cube fed at s=%.0f mm, lateral %+.1f mm, yaw %.0f deg; belt %s" % (
-                       R.names[n], 1000 * cfg.feed_s, 1000 * c, math.degrees(yaw),
+                       R.names[n], 1000 * feed_s, 1000 * c, math.degrees(yaw),
                        ("running %.1f cm/s" % (100 * w.belt.speed)) if w.belt.running else "STOPPED"))
         P.log("  " + rec["detail"])
         return rec
@@ -322,16 +415,68 @@ class BeltOps:
                 "align_z_mm": 1000 * float(Td[2, 3] - ideal_star[2])}, ""
 
     # ------------------------------------------------------------------ the task
+    # ------------------------------------------------------------------ structured catch record (PDF phase reads these)
+    def begin_catch(self, task, idx):
+        belt = self.ensure()
+        cfg = self.cfg
+        cr = {"version": 1, "session": self.session, "idx": idx, "task": task.describe(self.R.names),
+              "started_sim_t": self.w.sim_t, "target": ({"kind": "cube", "cube": task.onto} if task.onto is not None
+                                                        else {"kind": "zone", "zone": task.zone}),
+              "belt": {"direction": [float(cfg.dir[0]), float(cfg.dir[1])], "start_xy": [float(cfg.start[0]), float(cfg.start[1])],
+                       "length_m": cfg.length, "window_s_m": list(cfg.window), "v_true_m_s": belt.v, "stationary_threshold_m_s": cfg.stationary_v,
+                       "track_frames": cfg.track_frames, "track_dt_s": cfg.track_dt},
+              "frames": [], "fit": None, "true": None, "intercept": None, "tracking_eq": None, "result": None}
+        self.cur = cr
+        return cr
+
+    def end_catch(self, cr, rec, error=None):
+        """Finish the record (also for failed catches), keep it in memory and write the JSON next to the other results."""
+        self.cur = None
+        self.ctl.live = {}
+        res = {"outcome": rec.get("outcome") or ("ERROR" if error else ""), "detail": error or rec.get("detail", ""),
+               "contact_err_xy_mm": rec.get("belt_track_err_mm"), "grasp_offset_mm": rec.get("grasp_offset_mm"),
+               "closing_axis_off_mm": rec.get("belt_closing_off_mm"), "place_err_mm": rec.get("place_err_mm"),
+               "stack_z_err_mm": rec.get("stack_z_err_mm"), "upright": rec.get("upright")}
+        cr["result"] = res
+        cr["cube"] = rec.get("cube", cr.get("cube"))
+        self.catches.append(cr)
+        out = getattr(getattr(self.P, "args", None), "out", None)
+        if out:
+            try:
+                d = os.path.join(out, "belt_catches")
+                os.makedirs(d, exist_ok=True)
+                self.catch_path = os.path.join(d, "catches_%s.json" % self.session)
+                with open(self.catch_path, "w", encoding="utf-8") as f:
+                    json.dump({"session": self.session, "catches": self.catches}, f, indent=1, default=_jsonable)
+            except OSError:
+                self.catch_path = None
+
     def run_pick(self, task, idx, meta, rec, t0):
+        cr = self.begin_catch(task, idx)
+        try:
+            return self._run_pick(task, idx, meta, rec, t0, cr)
+        except BaseException as e:                           # noqa: BLE001  (record the failure, then let it go on)
+            self.end_catch(cr, rec, error="%s: %s" % (type(e).__name__, e))
+            raise
+        finally:
+            if self.cur is cr:                               # normal return path
+                self.end_catch(cr, rec)
+
+    def _run_pick(self, task, idx, meta, rec, t0, cr):
         R, P, w, a = self.R, self.P, self.w, self.P.args
         log = P.log
         belt = self.ensure()
         cfg = self.cfg
-        A = task.cube
         names, edge = R.names, R.edge
+        A = task.cube if task.cube is not None else self.cube_on_belt()
+        if task.cube is None:
+            log("  'the cube on the conveyor' = %s cube (found on the belt)" % names[A])
+        cr["cube"] = A
+        rec.update(cube=A, cube_name=names[A])
         if A not in w.cubes:
             raise TaskError("%s cube is not in the scene (feed it first)" % names.get(A, A))
         x_lines = meta.setdefault("extra_lines", [])
+        self.ctl.live = {"stage": "tracking", "cube": A, "name": names[A]}
 
         # ---- 1) wait at the belt park, perceive the moving cube
         P.phase = "perceive"
@@ -374,6 +519,17 @@ class BeltOps:
             "  unconstrained 2-D fit velocity (check only) = (%.2f, %.2f) mm/s ; reference time t_ref = %.4f s: s = %.2f mm, lateral %.2f mm, TRUE s = %.2f mm" % (
                 1000 * fit["v_xy_unconstrained"][0], 1000 * fit["v_xy_unconstrained"][1], fit["t_ref"], 1000 * fit["s_ref"],
                 1000 * fit["c_ref"], 1000 * s_true)]
+        cr["frames"] = [{"i": i, "t_s": r["t"], "x_m": r["x"], "y_m": r["y"], "s_m": float(fit["s_obs"][i]), "c_m": float(fit["c_obs"][i]),
+                         "resid_m": float(fit["resid"][i]), "used": bool(fit["mask"][i]), "tags": list(r["tags"])} for i, r in enumerate(track)]
+        cr["fit"] = {"model": "s(t) = s0 + v (t - t_mean)", "s0_m": fit["s0"], "v_m_s": v_s, "t_mean_s": fit["t_mean"], "sigma_v_m_s": fit["sigma_v"],
+                     "rms_m": fit["rms"], "n_used": fit["n_used"], "n_frames": info["N"],
+                     "rejected_frames": [int(i) for i in np.flatnonzero(~fit["mask"])], "t_ref_s": fit["t_ref"], "s_ref_m": fit["s_ref"],
+                     "c_ref_m": fit["c_ref"], "stationary": bool(stationary), "v_used_m_s": v_use,
+                     "outlier_threshold_mm": BELT["outlier_mm"], "yaw_est_deg": math.degrees(yaw_e), "tags": ids}
+        cr["true"] = {"v_m_s": v_true, "s_ref_true_m": s_true, "c_ref_true_m": c_true, "v_err_m_s": v_s - v_true,
+                      "note": "TRUE values are scoring only; the robot never used them"}
+        self.ctl.last_fit = {"cube": A, "v_est_cm_s": 100 * v_s, "sigma_cm_s": 100 * fit["sigma_v"], "v_true_cm_s": 100 * v_true,
+                             "n_used": fit["n_used"], "n": info["N"]}
         log("  belt tracking: v_est %.2f +- %.2f mm/s (true %.2f, err %+.2f), %d/%d frames%s" % (
             1000 * v_s, 1000 * fit["sigma_v"], 1000 * v_true, 1000 * (v_s - v_true), fit["n_used"], info["N"],
             ", STATIONARY" if stationary else ""))
@@ -394,10 +550,33 @@ class BeltOps:
             return rec
 
         # ---- 3) target (place zone) + candidates on the PREDICTED pose, intercept plan
-        sx, sy, zone = R.pick_slot(task.zone, A, ests)
-        tgt = {"x": sx, "y": sy, "z": R.table_z + edge / 2 + 0.002, "yaw": zone["target"]["yaw_rad"]}
-        src_t = "zone %d slot (%.3f, %.3f) from workspace.yaml place_zones" % (task.zone, sx, sy)
+        B = task.onto
+        if B is None:
+            sx, sy, zone = R.pick_slot(task.zone, A, ests)
+            tgt = {"x": sx, "y": sy, "z": R.table_z + edge / 2 + 0.002, "yaw": zone["target"]["yaw_rad"]}
+            src_t = "zone %d slot (%.3f, %.3f) from workspace.yaml place_zones" % (task.zone, sx, sy)
+        else:
+            if B == A:
+                raise TaskError("cannot stack %s on itself" % names[A])
+            if B not in w.cubes:
+                raise TaskError("%s cube (target of the stack) is not in the scene" % names.get(B, B))
+            over_b = [k for k, v in R.support.items() if v == B and k != A and k in w.cubes]
+            if over_b:
+                raise TaskError("%s cube already has %s on top" % (names[B], names[over_b[0]]))
+            pose_b, src_b = R.locate(B, ests)
+            if pose_b is None:
+                raise TaskError("%s cube not seen and no recorded pose" % names[B])
+            if abs(cfg.from_world(pose_b["x"], pose_b["y"])[1]) < cfg.width and -0.02 < cfg.from_world(pose_b["x"], pose_b["y"])[0] < cfg.length + 0.02:
+                raise TaskError("%s cube is on the belt: stack on a cube that stands on the table" % names[B])
+            lvl = R.level_of(pose_b["z"])
+            if lvl + 1 > TM["max_level"]:
+                raise TaskError("stack would be %d cubes high (maximum %d)" % (lvl + 2, TM["max_level"] + 1))
+            zb = R.table_z + edge / 2 + lvl * edge
+            tgt = {"x": pose_b["x"], "y": pose_b["y"], "z": zb + edge + R.gap, "yaw": pose_b["yaw"]}
+            src_t = "stack on %s: B pose from %s" % (names[B], src_b)
         rec["src_target"], meta["src_target"] = src_t, src_t
+        cr["target"]["src"] = src_t
+        cr["target"]["xyz_m"] = [tgt["x"], tgt["y"], tgt["z"]]
         ctx = {"t_now": w.sim_t, "t_ref": fit["t_ref"], "c_ref": np.array([fit["x_ref"], fit["y_ref"], z_e]),
                "v_vec": np.array([cfg.dir[0] * v_use, cfg.dir[1] * v_use, 0.0])}
         pcfg = dict(P.cfg["planning"], approach_distance_m=cfg.pregrasp_above)
@@ -476,6 +655,20 @@ class BeltOps:
                 1000 * s_att, 1000 * cfg.length, 1000 * ext),
             "  planned tool-vs-predicted-cube alignment at t*: %.3f mm xy, %.3f mm z; extra hover %.3f s" % (
                 plan["align_mm"], plan["align_z_mm"], extra_hover)]
+        cr["intercept"] = {"t_now_s": ctx["t_now"], "t_star_rel_s": plan["t_star"] - ctx["t_now"], "t_star_abs_s": plan["t_star"],
+                           "join_s": plan["T_join"], "hover_s": plan["T_hover"], "descend_s": plan["T_descend"], "extra_hover_s": extra_hover,
+                           "formula": "t* = t_now + join + hover + descend", "s_star_m": s_star, "s_attach_m": s_att,
+                           "window_s_m": [s0, s1], "end_stop_s_m": cfg.length, "half_diagonal_m": ext,
+                           "tool_vs_predicted_cube_xy_mm": plan["align_mm"], "tool_vs_predicted_cube_z_mm": plan["align_z_mm"],
+                           "candidate": c.candidate_id, "candidate_rank": chosen_rank + 1, "grasp_yaw_deg": math.degrees(c.grasp_yaw_rad)}
+        cr["tracking_eq"] = {"formula": "p(t) = p0 + w(t) * v * (t - t_ref)   (tool target; w = belt-velocity weight)",
+                             "p0_m": [float(v) for v in ctx["c_ref"]], "t_ref_s": ctx["t_ref"], "v_vec_m_s": [float(v) for v in ctx["v_vec"]],
+                             "weights": {"hover_track": [0.0, 1.0], "track_descend": [1.0, 1.0], "track_close": [1.0, 1.0],
+                                         "lift_blend": [1.0, 0.0]},
+                             "predicted_at_t_star_m": [float(v) for v in e_star], "predicted_at_attach_m": [float(v) for v in e_att]}
+        self.ctl.live = {"stage": "planned", "cube": A, "name": names[A], "s_star_cm": 100 * s_star, "t_abs": plan["t_star"],
+                         "t_star_s": plan["t_star"] - ctx["t_now"], "grab_xy": (float(e_star[0]), float(e_star[1])),
+                         "v_est_cm_s": 100 * v_use}
         log("  chosen %s (rank %d), t* = +%.2f s (join %.2f + hover %.2f + descend %.2f), predicted s = %.0f mm" % (
             c.candidate_id, chosen_rank + 1, plan["t_star"] - ctx["t_now"], plan["T_join"], plan["T_hover"], plan["T_descend"], 1000 * s_star))
         if not (s0 - 1e-3 <= s_star <= s1 + 1e-3):
@@ -547,23 +740,37 @@ class BeltOps:
         up = float(Tf[2, 2])
         rec["upright"] = bool(up >= TM["upright_cos"])
         tol = 1000 * float(P.ws["place_tol_m"])
-        perr = 1000 * math.hypot(Tf[0, 3] - tgt["x"], Tf[1, 3] - tgt["y"])
-        yerr = math.degrees(wrap90(cube_yaw(Tf) - tgt["yaw"]))
-        ok = perr < tol and rec["upright"] and not miss
+        if B is None:
+            perr = 1000 * math.hypot(Tf[0, 3] - tgt["x"], Tf[1, 3] - tgt["y"])
+            yerr = math.degrees(wrap90(cube_yaw(Tf) - tgt["yaw"]))
+            ok = perr < tol and rec["upright"] and not miss
+        else:
+            Tb = w.cube_pose_true(B)                                   # TRUE support pose, scoring only
+            perr = 1000 * math.hypot(Tf[0, 3] - Tb[0, 3], Tf[1, 3] - Tb[1, 3])
+            rec["stack_z_err_mm"] = 1000 * (Tf[2, 3] - (Tb[2, 3] + edge))
+            yerr = math.degrees(wrap90(cube_yaw(Tf) - cube_yaw(Tb)))
+            ok = perr < tol and rec["upright"] and abs(rec["stack_z_err_mm"]) < 1000 * TM["stack_z_tol_m"] and not miss
         rec["outcome"] = "SUCCESS" if ok else ("GRASP_MISS" if miss else "PLACE_FAIL")
         if miss:
             rec["detail"] += "closing-axis offset %.1f mm > %.1f mm (fingers would miss the cube); " % (
                 1000 * off_close, 1000 * BELT["attach_closing_tol_m"])
-        R.rec[A] = {"x": tgt["x"], "y": tgt["y"], "z": R.table_z + edge / 2, "yaw": tgt["yaw"],
-                    "src": "last commanded place pose (zone %d)" % task.zone, "zone": task.zone}
-        R.support[A] = None
+        if B is None:
+            R.rec[A] = {"x": tgt["x"], "y": tgt["y"], "z": R.table_z + edge / 2, "yaw": tgt["yaw"],
+                        "src": "last commanded place pose (zone %d)" % task.zone, "zone": task.zone}
+            R.support[A] = None
+        else:
+            R.rec[A] = {"x": tgt["x"], "y": tgt["y"], "z": tgt["z"] - R.gap, "yaw": tgt["yaw"],
+                        "src": "last commanded stack pose (on %s)" % names[B], "zone": R.rec.get(B, {}).get("zone")}
+            R.support[A] = B
         rec.update(place_err_mm=perr, place_yaw_err_deg=yerr)
         for n, p0 in others0.items():
             d = float(np.linalg.norm(w.cube_pose_true(n)[:2, 3] - p0)) * 1000
             if d > 2.0:
                 log("  note: %s cube moved %.1f mm during this task" % (names[n], d))
                 rec["detail"] += "%s moved %.1f mm; " % (names[n], d)
-        log("  place err %.1f mm (tol %.0f), upright=%s -> %s  [%.1fs]" % (perr, tol, rec["upright"], rec["outcome"], time.time() - t0))
+        log("  %s err %.1f mm (tol %.0f)%s, upright=%s -> %s  [%.1fs]" % (
+            "place" if B is None else "stack xy", perr, tol, "" if B is None else ", dz %.1f mm" % rec["stack_z_err_mm"],
+            rec["upright"], rec["outcome"], time.time() - t0))
         P.show(info["img"], lines + ["chosen %s | grasp offset %.1f mm | err %.1f mm | %s" % (
             c.candidate_id, rec["grasp_offset_mm"], perr, rec["outcome"])], info["dets"])
         R._save(idx)
