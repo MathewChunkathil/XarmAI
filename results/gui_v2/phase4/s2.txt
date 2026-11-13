@@ -1,0 +1,10 @@
+shot r00
+realclick map 3
+shot r01_real_map_menu
+set self.pick_menu(-1)
+wait 0.5
+realclick cam 2
+shot r02_real_cam_menu
+set self.pick_menu(-1)
+set self.ui_req.append(("menu", 3))
+end

@@ -1,0 +1,35 @@
+shot p00_idle
+mapclick 2
+shot p01_menu_map
+menu zone 2
+shot p02_card_map
+click yes
+waitidle
+shot p03_done
+camclick 1
+shot p04_menu_cam
+menu stack on green
+shot p05_card_cam
+click yes
+waitidle
+shot p06_done
+set self.set_cube_state(3, 0.64, 0.0, 0.0)
+wait 1
+mapclick 3
+shot p07_menu_outside
+menu zone 1
+shot p08_refused_click
+cmd put the blue cube in zone 2
+shot p09_refused_typed
+set self.on_cap(None, 1.5)
+wait 0.5
+shot p10_cap
+
+set self.on_details()
+wait 1
+shot p11_details
+set self.on_contrast()
+set self.on_details()
+mapclick 1
+shot p12_contrast_menu
+end

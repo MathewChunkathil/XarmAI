@@ -65,10 +65,13 @@ def where(x, y, z, edge, table_z, ws, belt_cfg=None, others=(), attached=False, 
 class ScenePainter:
     """Draws into a dpg drawlist. `pal` is the colour palette dict (see ui_theme)."""
 
-    def __init__(self, dpg, drawlist, ws, belt_cfg, zone_list, edge, names):
+    def __init__(self, dpg, drawlist, ws, belt_cfg, zone_list, edge, names, limits=None):
         self.dpg, self.dl, self.ws, self.bcfg, self.zones, self.edge, self.names = dpg, drawlist, ws, belt_cfg, zone_list, edge, names
+        self.limits = limits             # sim.safety.Limits or None: the dashed SAFETY BOX
+        self.show_limits = True
+        self.refused = None              # [(x, y, role)] points a refused plan wanted to reach (red X on the map)
         self.view = None
-        self.bg = self.layer_static = self.layer_dyn = self.layer_hint = None
+        self.bg = self.layer_static = self.layer_dyn = self.layer_hint = self.layer_ref = None
         self._dyn_key = None
         self.hint = None                 # ghost preview: (marks, ghost_tcp_xy) or None
         self._hint_key = None
@@ -83,6 +86,7 @@ class ScenePainter:
         self.layer_static = d.add_draw_layer(parent=self.dl)
         self.layer_hint = d.add_draw_layer(parent=self.dl)
         self.layer_dyn = d.add_draw_layer(parent=self.dl)
+        self.layer_ref = d.add_draw_layer(parent=self.dl)
         self._dyn_key = None
         self._hint_key = None
         P, L = pal, self.layer_static
@@ -122,6 +126,67 @@ class ScenePainter:
         bx_, by_ = v.to_px(0.0, 0.0)                                   # robot base
         d.draw_circle((bx_, by_), max(6, 0.045 * v.s), color=P["accent"], fill=(64, 150, 255, 90), thickness=2, parent=L)
         d.draw_text((bx_ + 0.055 * v.s, by_ - 0.03 * v.s), "ROBOT", size=fs, color=P["accent"], parent=L)
+        if self.limits is not None and self.show_limits:
+            self._limits(L, max(11, int(0.032 * w)))
+        self.paint_refused(self.refused, force=True)
+
+    def _dashed(self, layer, a, b, col, thickness=2.0, dash=9.0, gap=6.0):
+        d = self.dpg
+        ln = math.hypot(b[0] - a[0], b[1] - a[1])
+        if ln < 1:
+            return
+        ux, uy = (b[0] - a[0]) / ln, (b[1] - a[1]) / ln
+        t = 0.0
+        while t < ln:
+            e = min(ln, t + dash)
+            d.draw_line((a[0] + ux * t, a[1] + uy * t), (a[0] + ux * e, a[1] + uy * e), color=col, thickness=thickness, parent=layer)
+            t += dash + gap
+
+    def _limits(self, L, lfs):
+        """Safety box: dashed rectangle (x / y limits) + dashed reach arcs, labelled SAFETY BOX (a label, not colour only)."""
+        v, lim = self.view, self.limits
+        col = tuple(self.pal["limit"]) + (255,)
+        c = [v.to_px(lim.x_m[1], lim.y_m[1]), v.to_px(lim.x_m[1], lim.y_m[0]), v.to_px(lim.x_m[0], lim.y_m[0]), v.to_px(lim.x_m[0], lim.y_m[1])]
+        for i in range(4):
+            self._dashed(L, c[i], c[(i + 1) % 4], col)
+        for r in (lim.max_reach_m, lim.min_reach_m):                 # reach arcs, dashed (only the part inside the map)
+            run = []
+            for k in range(0, 181):
+                a = math.radians(-90 + k)
+                x, y = r * math.cos(a), r * math.sin(a)
+                if lim.x_m[0] <= x <= lim.x_m[1] and lim.y_m[0] <= y <= lim.y_m[1]:          # arcs only inside the box
+                    run.append(v.to_px(x, y))
+                elif run:
+                    run.append(None)
+            seg = []
+            for p in run + [None]:
+                if p is None:
+                    for i in range(0, len(seg) - 3, 6):
+                        self.dpg.draw_line(seg[i], seg[i + 3], color=col[:3] + (170,), thickness=1.5, parent=L)
+                    seg = []
+                else:
+                    seg.append(p)
+        tx, ty = c[3]
+        self.dpg.draw_text((tx + 4, ty + 2), "SAFETY BOX", size=lfs, color=col, parent=L)
+
+    def paint_refused(self, marks, force=False):
+        """Red X + ring at every point a refused plan wanted to reach. marks = [(x, y, role)] or None (clears)."""
+        self.refused = marks
+        if self.view is None or self.layer_ref is None:
+            return
+        d, v, L = self.dpg, self.view, self.layer_ref
+        d.delete_item(L, children_only=True)
+        if not marks:
+            return
+        col = tuple(self.pal["red"]) + (255,)
+        r = max(8, 0.035 * v.s)
+        fs = max(11, int(0.034 * v.w))
+        for x, y, role in marks:
+            u, w_ = v.to_px(x, y)
+            d.draw_circle((u, w_), r, color=col, thickness=2.5, parent=L)
+            d.draw_line((u - 0.7 * r, w_ - 0.7 * r), (u + 0.7 * r, w_ + 0.7 * r), color=col, thickness=3, parent=L)
+            d.draw_line((u - 0.7 * r, w_ + 0.7 * r), (u + 0.7 * r, w_ - 0.7 * r), color=col, thickness=3, parent=L)
+            d.draw_text((u + 1.2 * r, w_ - 0.5 * fs), "REFUSED" if role == "place" else "REFUSED (cube here)", size=fs, color=col, parent=L)
 
     def paint_hint(self, hint):
         """Ghost preview path on the map. hint = None | {"marks": [{"i", "cube", "pick": (x, y), "place": (x, y)}],
@@ -168,7 +233,7 @@ class ScenePainter:
                          thickness=1.5, parent=layer)
         d.draw_text((u0 + 4, v0 + 2), label, size=fs, color=tuple(rgb) + (255,), parent=layer)
 
-    def paint_dynamic(self, cubes, tcp=None, belt=None):
+    def paint_dynamic(self, cubes, tcp=None, belt=None, sel=None):
         """cubes: [(n, x, y, yaw, z, rgb, attached)]; tcp: (x, y, z) or None. belt: None or dict(running, speed_cm_s, phase,
         grab=(x, y) | None, tags={cube: "8 s"}) = flow arrows, speed label, predicted grab point, time-left labels.
         Redraws only when something changed."""
@@ -176,7 +241,7 @@ class ScenePainter:
                                           None if not belt.get("grab") else (round(belt["grab"][0], 3), round(belt["grab"][1], 3)),
                                           tuple(sorted((belt.get("tags") or {}).items())))
         key = (tuple((c[0], round(c[1], 3), round(c[2], 3), round(c[3], 2), round(c[4], 3), c[6]) for c in cubes),
-               None if tcp is None else (round(tcp[0], 3), round(tcp[1], 3), round(tcp[2], 2)), bkey)
+               None if tcp is None else (round(tcp[0], 3), round(tcp[1], 3), round(tcp[2], 2)), bkey, sel)
         if key == self._dyn_key or self.view is None:
             return
         self._dyn_key = key
@@ -196,8 +261,20 @@ class ScenePainter:
             d.draw_polygon(pts + [pts[0]], color=tuple(self.pal["cube_edge"]) + (235,), fill=tuple(rgb) + (235,), thickness=2 if att else 1.5, parent=L)
             cx, cy = v.to_px(x, y)
             d.draw_text((cx - 0.3 * fs, cy - 0.55 * fs), str(n), size=fs, color=(255, 255, 255, 255), parent=L)
+            if sel == n:                                                   # clicked cube: thick ring + corner ticks (not colour only)
+                self._selected(L, cx, cy)
             if n in tags:                                                  # time left before the end stop
                 d.draw_text((cx + 0.045 * v.s, cy - 0.3 * fs), tags[n], size=max(11, int(fs * 0.8)), color=tuple(self.pal["amber"]) + (255,), parent=L)
+
+    def _selected(self, L, cx, cy):
+        d, v = self.dpg, self.view
+        r = max(14.0, 0.062 * v.s * 0.62 * 2.2)
+        col = tuple(self.pal["select"]) + (255,)
+        d.draw_circle((cx, cy), r, color=col, thickness=3.5, parent=L)
+        for k in range(4):
+            a = math.radians(45 + 90 * k)
+            d.draw_line((cx + math.cos(a) * r, cy + math.sin(a) * r), (cx + math.cos(a) * (r + 6), cy + math.sin(a) * (r + 6)),
+                        color=col, thickness=3, parent=L)
 
     def _belt_dynamic(self, L, belt):
         """Flow arrows (move with the belt, dim when stopped), speed label, predicted grab point."""

@@ -22,7 +22,9 @@ DEFAULTS = {
     "high_contrast": False,
     "show_tour": True,                  # first-run walkthrough flag (phase 5 uses it)
     "details_open": False,
-    "playback_speed": 1.0,              # 0.25 .. 4
+    "playback_speed": 1.0,              # 0.25 .. 4 (never above speed_cap)
+    "speed_cap": 4.0,                   # safety: the playback speed can never be set above this (0.25 .. 4)
+    "show_limits": True,                # draw the safety box on the scene map and in 3D
     "viewport": None,                   # [w, h] physical px of the last window, or None
     "voice": {"speak_replies": True},
     "beep": True,                       # short beeps at the start / end of voice listening
@@ -63,7 +65,9 @@ def clean(d):
     out["high_contrast"] = _bool(d.get("high_contrast"), False)
     out["show_tour"] = _bool(d.get("show_tour"), True)
     out["details_open"] = _bool(d.get("details_open"), False)
-    out["playback_speed"] = _num(d.get("playback_speed"), 0.25, 4.0, 1.0)
+    out["speed_cap"] = _num(d.get("speed_cap"), 0.25, 4.0, 4.0)
+    out["playback_speed"] = min(out["speed_cap"], _num(d.get("playback_speed"), 0.25, 4.0, 1.0))
+    out["show_limits"] = _bool(d.get("show_limits"), True)
     vp = d.get("viewport")
     out["viewport"] = ([int(vp[0]), int(vp[1])] if isinstance(vp, (list, tuple)) and len(vp) == 2
                        and all(isinstance(x, (int, float)) and 600 <= x <= 8000 for x in vp) else None)

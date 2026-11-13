@@ -19,9 +19,11 @@ XARM_APP_VIEWPORT=1366x768 (force the control window size), XARM_APP_SCALE=1.0 (
 XARM_APP_ESTOP_PHASE=place (press STOP NOW when the run reaches that phase), XARM_APP_SETTINGS=<file>,
 XARM_APP_SCENARIO=<file> (scripted run: lines `cmd <text>`, `shot <name>`, `watch <phase> <name> [steps]`, `wait <s>`,
 `waitidle`, `waitfor <python expr on self>`, `set <python stmt on self>`, `click feed|belt|yes|no|retry|skip|resetcube`, `end`;
+`mapclick <n>` / `camclick <n>` / `realclick map|cam <n>` (real mouse) click cube n, `menu <label text>` picks a menu entry;
 `cmd` returns when a plan card + ghost preview is waiting; set self.cfg['preview']=False to run typed commands at once).
 Talk (phase 3): chat + plan card (sim/ui_chat.py), ghost arm preview (sim/ghost.py), questions (sim/qa.py), failure words
 (sim/explain.py), undo stack (TaskRunner.undo_stack), beeps (sim/beep.py).
+Click to act + safety box (phase 4): sim/click_act.py (hit tests, menu, tasks), sim/safety.py (limits, refusals, speed cap).
 """
 import time as _t0mod
 _T_IMPORT0 = _t0mod.perf_counter()
@@ -49,12 +51,14 @@ from sim import belt_ctl as belt_ctl_mod  # noqa: E402
 from sim import beep  # noqa: E402
 from sim import belt_hints  # noqa: E402
 from sim import calib_cache as cc  # noqa: E402
+from sim import click_act  # noqa: E402
 from sim import commands as cmd_mod  # noqa: E402
 from sim import explain as explain_mod  # noqa: E402
 from sim import ghost as ghost_mod  # noqa: E402
 from sim import health as health_mod  # noqa: E402
 from sim import intent as intent_mod  # noqa: E402
 from sim import qa as qa_mod  # noqa: E402
+from sim import safety as safety_mod  # noqa: E402
 from sim import settings as settings_mod  # noqa: E402
 from sim import tts  # noqa: E402
 from sim import ui_build  # noqa: E402
@@ -246,7 +250,12 @@ class App:
         self.args = a
         self.P = sd.Pipeline(a)
         self.w = self.P.world
-        self.w.speed = self.cfg["playback_speed"]
+        self.limits = safety_mod.load_limits(self.P.ws)      # safety box: picks / places outside are refused (sim/safety.py)
+        self.w.speed = safety_mod.clamp_speed(self.cfg["playback_speed"], self.cfg["speed_cap"])
+        self.click_sel = None                               # cube number clicked on the map / camera (highlighted until its plan is done)
+        self.menu = None                                    # open click menu: {"cube", "items", "t"}
+        self.refuse_c = None                                # chat card of the last refusal
+        self.limit_lines = []                               # 3D debug lines of the safety box
         self.R = TaskRunner(self.P)
         self.names = self.R.names
         self.sel = 1
@@ -423,9 +432,30 @@ class App:
         img = self.P.aux.p.getCameraImage(w, h, cam.view, cam.proj, renderer=pb.ER_TINY_RENDERER, shadow=0)[2]
         return cv2.cvtColor(np.asarray(img, np.uint8).reshape(h, w, 4)[:, :, :3], cv2.COLOR_RGB2BGR)
 
+    def cam_ring(self, img):
+        """Highlight the clicked cube in the camera image: dark outline + yellow ring (shape, not colour only)."""
+        n = self.click_sel
+        if n is None:
+            return
+        try:
+            T = self.w.cube_pose_true(n)
+            cam = self.P.cam
+            px = click_act.project_cubes(cam.K_true, cam.T_world_cam_true, {n: (float(T[0, 3]), float(T[1, 3]), float(T[2, 3]))},
+                                         cam.W, cam.H, CAM_W, CAM_H, self.P.edge)
+        except (pb.error, KeyError):
+            return
+        if n in px:
+            u, v, rad, _ = px[n]
+            rr = int(max(9, 1.5 * rad))
+            cv2.circle(img, (int(u), int(v)), rr, (20, 20, 20), 5, cv2.LINE_AA)
+            cv2.circle(img, (int(u), int(v)), rr, (90, 235, 255), 2, cv2.LINE_AA)
+
     def set_cam(self, bgr):
         r = bgr if bgr.shape[:2] == (CAM_H, CAM_W) else cv2.resize(
             bgr, (CAM_W, CAM_H), interpolation=cv2.INTER_AREA if bgr.shape[1] > CAM_W else cv2.INTER_LINEAR)
+        if self.click_sel is not None:
+            r = r.copy() if r is bgr else r
+            self.cam_ring(r)
         np.multiply(r[..., ::-1], np.float32(1 / 255.0), out=self.cam_view[..., :3])
 
     # ------------------------------------------------------------ UI
@@ -496,8 +526,11 @@ class App:
             dpg.add_item_deactivated_handler(callback=lambda: self.mic_release("button"))
         dpg.bind_item_handler_registry("b_mic", "mic_handlers")
         with dpg.handler_registry():
+            dpg.add_mouse_click_handler(button=0, callback=lambda: self.ui_req.append(("mclick",)))
             dpg.add_key_down_handler(dpg.mvKey_Spacebar, callback=lambda: self.mic_press("key"))
             dpg.add_key_release_handler(dpg.mvKey_Spacebar, callback=lambda: self.mic_release("key"))
+            for i_ in range(1, 10):                       # menu items by number key (keyboard access to the click menu)
+                dpg.add_key_press_handler(getattr(dpg, "mvKey_%d" % i_), callback=self.on_key, user_data="d%d" % i_)
             for key, name in ((dpg.mvKey_Escape, "esc"), (dpg.mvKey_Return, "enter"), (dpg.mvKey_Y, "y"), (dpg.mvKey_N, "n"),
                               (dpg.mvKey_R, "r"), (dpg.mvKey_Slash, "slash"), (dpg.mvKey_F1, "help")):
                 dpg.add_key_press_handler(key, callback=self.on_key, user_data=name)
@@ -509,7 +542,9 @@ class App:
         dpg.show_viewport()
         dpg.set_primary_window("main", True)
         self.painter = ui_scene.ScenePainter(dpg, "dl_map", self.P.ws, self.belt.cfg if self.belt else None, self.R.zones,
-                                             self.P.edge, self.names)
+                                             self.P.edge, self.names, self.limits)
+        self.painter.show_limits = bool(self.cfg["show_limits"])
+        self.draw_limits_3d()
         self.relayout(dpg.get_viewport_client_width(), dpg.get_viewport_client_height())
         dpg.configure_item("health_win", show=True)
 
@@ -576,6 +611,203 @@ class App:
     def cube_back_to_start(self, n):
         """One cube back to its start spot (used by the click menu in a later phase)."""
         self.queue_reset([n])
+
+
+    # ------------------------------------------------------------ click to act (scene map / camera / colour squares) + safety box
+    def cube_poses(self):
+        """{cube: (x, y, z)} true poses of the cubes in the scene (metres)."""
+        out = {}
+        try:
+            for n in list(self.w.cubes):
+                T = self.w.cube_pose_true(n)
+                out[n] = (float(T[0, 3]), float(T[1, 3]), float(T[2, 3]))
+        except pb.error:
+            pass
+        return out
+
+    def cam_pixels(self, cubes=None):
+        """{cube: (u, v, radius, depth)} where each cube is in the SHOWN camera image (same camera as the preview)."""
+        cam = self.P.cam
+        try:
+            sw, sh = dpg.get_item_rect_size("img_cam")
+        except Exception:                                   # noqa: BLE001
+            sw, sh = CAM_W, CAM_H
+        if sw < 8:
+            sw, sh = CAM_W, CAM_H
+        return click_act.project_cubes(cam.K_true, cam.T_world_cam_true, cubes if cubes is not None else self.cube_poses(),
+                                       cam.W, cam.H, sw, sh, self.P.edge)
+
+    def limits_text(self):
+        L = self.limits
+        return ("Safe area: x %d to %d mm, y %d to %d mm, and %d to %d mm from the base. A pick or place outside is refused."
+                % (round(1000 * L.x_m[0]), round(1000 * L.x_m[1]), round(1000 * L.y_m[0]), round(1000 * L.y_m[1]),
+                   round(1000 * L.min_reach_m), round(1000 * L.max_reach_m)))
+
+    def draw_limits_3d(self):
+        """Safety box as debug lines on the table in the 3D window (rectangle + reach arcs inside it)."""
+        p = self.w.p
+        for i in self.limit_lines:
+            try:
+                p.removeUserDebugItem(i)
+            except Exception:                               # noqa: BLE001
+                pass
+        self.limit_lines = []
+        if not self.cfg["show_limits"]:
+            return
+        L, z, col = self.limits, self.P.table_z + 0.004, [0.93, 0.38, 0.38]
+
+        def line(a, b):
+            try:
+                self.limit_lines.append(p.addUserDebugLine([a[0], a[1], z], [b[0], b[1], z], col, 2.0))
+            except Exception:                               # noqa: BLE001
+                pass
+        c = [(L.x_m[1], L.y_m[1]), (L.x_m[1], L.y_m[0]), (L.x_m[0], L.y_m[0]), (L.x_m[0], L.y_m[1])]
+        for i in range(4):
+            line(c[i], c[(i + 1) % 4])
+        for r in (L.max_reach_m, L.min_reach_m):
+            prev = None
+            for k in range(-90, 91, 3):
+                pt = (r * math.cos(math.radians(k)), r * math.sin(math.radians(k)))
+                inside = L.x_m[0] <= pt[0] <= L.x_m[1] and L.y_m[0] <= pt[1] <= L.y_m[1]
+                if prev is not None and inside and k % 6 == 0:
+                    line(prev, pt)
+                prev = pt if inside else None
+
+    def unsafe(self, tasks):
+        """True (and a refusal card in the chat, red X on the map) when a pick or place point of the plan is outside the safety box."""
+        refs = safety_mod.check_plan(tasks, self.limits, {n: (p[0], p[1]) for n, p in self.cube_poses().items()}, self.R.zones,
+                                     self.R.start_pos, self.names, self.belt.cfg if self.belt is not None else None)
+        if not refs:
+            return False
+        self.drop_fail_card()
+        self.refuse_c = self.chat.refuse_card("Can't do that: outside the safety box", [r.text for r in refs])
+        self.painter.paint_refused([(r.point[0], r.point[1], r.role) for r in refs])
+        self.say("I cannot do that. %s" % refs[0].text.split(":", 1)[-1].strip())
+        self.tee("[safety] refused %d step(s): %s" % (len(refs), "; ".join(r.text for r in refs)))
+        self.last_msg = ("Can't do that: outside the safety box", RED)
+        self.click_sel = None
+        self.cam_dirty = True
+        return True
+
+    def on_mclick(self):
+        """Any left click (main thread). A click on the scene map or the camera image opens the cube menu; a click outside an
+        open menu closes it."""
+        mx, my = dpg.get_mouse_pos(local=False)
+
+        def inside(tag):
+            try:
+                if not dpg.is_item_visible(tag):
+                    return False
+                x0, y0 = dpg.get_item_rect_min(tag)
+                w, h = dpg.get_item_rect_size(tag)
+                return x0 <= mx <= x0 + w and y0 <= my <= y0 + h
+            except Exception:                               # noqa: BLE001
+                return False
+        if self.menu is not None:
+            if inside("menu_win"):
+                return
+            if time.perf_counter() - self.menu["t"] < 0.25:
+                return
+            self.close_menu(clear=True)
+        if any(inside(t) for t in ("health_win", "help_win", "details_win")):
+            return
+        for src, tag in (("map", "dl_map"), ("cam", "img_cam")):
+            if inside(tag):
+                x0, y0 = dpg.get_item_rect_min(tag)
+                self.click_at(src, mx - x0, my - y0, (mx, my))
+                return
+
+    def click_at(self, src, u, v, screen):
+        """Pixel (u, v) of the scene map / camera image was clicked: which cube is there? -> menu."""
+        if self.map_blocked():
+            return None
+        cubes = self.cube_poses()
+        if src == "map":
+            n = click_act.hit_map(self.painter.view, cubes, u, v, self.P.edge)
+        else:
+            n = click_act.hit_cam(self.cam_pixels(cubes), u, v)
+        if n is None:
+            return None
+        if self.busy:
+            self.chat_say("robot", "The arm is busy. Click the cube again when it has stopped.", "amber")
+            return None
+        self.tee("[click] %s (%.0f, %.0f) -> cube %d" % (src, u, v, n))
+        self.open_menu(n, screen)
+        return n
+
+    def map_blocked(self):
+        return not self.calibrated() or self.calib["state"] == "running"
+
+    def on_swatch(self, sender, app_data, user_data):
+        self.ui_req.append(("swatch", int(user_data)))
+
+    def open_menu(self, n, screen):
+        """Popup menu for cube n at screen position (viewport px)."""
+        self.close_menu(clear=False)
+        qa = self.qa_snapshot()
+        scene = self.R.in_scene()
+        items = click_act.menu_items(n, self.names, scene, self.R.zone_numbers, qa["where"], self.belt is not None)
+        U = self.U
+        bw, bh = int(300 * U), int(32 * U)
+        dpg.delete_item("menu_win", children_only=True)
+        dpg.add_text(click_act.menu_title(n, self.names, qa["where"].get(n)), parent="menu_win", color=self.pal["accent"], wrap=bw)
+        dpg.add_separator(parent="menu_win")
+        for i, it in enumerate(items):
+            dpg.add_button(label=("%d   %s" % (i + 1, it.shown())) if i < 9 else it.shown(), tag="mi_%d" % i, width=bw, height=bh, parent="menu_win", callback=self.on_menu_btn,
+                           user_data=i, enabled=it.enabled)
+        dpg.add_button(label="Cancel   (Esc)", tag="mi_cancel", width=bw, height=bh, parent="menu_win", callback=self.on_menu_btn, user_data=-1)
+        h = int((len(items) + 1) * (bh + 6 * U) + 64 * U)
+        w = bw + int(28 * U)
+        vw, vh = dpg.get_viewport_client_width(), dpg.get_viewport_client_height()
+        x = int(min(max(0, screen[0] + 10), max(0, vw - w - 6)))
+        y = int(min(max(0, screen[1] - 10), max(0, vh - h - 6)))
+        dpg.configure_item("menu_win", pos=[x, y], width=w, height=h, show=True)
+        dpg.focus_item("menu_win")
+        self.menu = {"cube": n, "items": items, "t": time.perf_counter()}
+        self.click_sel = n
+        self.cam_frozen, self.cam_dirty = False, True
+
+    def close_menu(self, clear=True):
+        if self.menu is not None or dpg.is_item_visible("menu_win"):
+            dpg.configure_item("menu_win", show=False)
+        self.menu = None
+        if clear:
+            self.click_sel = None
+            self.cam_dirty = True
+
+    def on_menu_btn(self, sender, app_data, user_data):
+        self.ui_req.append(("menu", int(user_data)))
+
+    def pick_menu(self, idx):
+        """Menu choice -> same Task list as the typed command -> same safety check + plan card + ghost."""
+        m = self.menu
+        if m is None:
+            return
+        if idx < 0 or idx >= len(m["items"]) or not m["items"][idx].enabled:
+            self.close_menu(clear=idx < 0)
+            return
+        item, n = m["items"][idx], m["cube"]
+        self.close_menu(clear=False)
+        tasks, text = click_act.build_tasks(item, n, self.names)
+        self.propose_click(n, tasks, text, item.label)
+
+    def propose_click(self, n, tasks, text, label=""):
+        self.drop_fail_card()
+        self.painter.paint_refused(None)
+        self.chat_say("you", "(clicked the %s cube) %s" % (self.names[n], label or text))
+        res = cmd_mod.finalize(list(tasks), self.names, tuple(self.R.zone_numbers), set(self.R.in_scene()))
+        if res.errors:
+            for e in res.errors:
+                self.chat_say("robot", e[:1].upper() + e[1:], "red")
+            self.click_sel = None
+            return
+        if self.unsafe(res.tasks):
+            return
+        prop = intent_mod.Proposal(res.tasks, res.echo, "Here is my plan. Shall I do it?", "click", [], True)
+        self.tee("[click] %r -> %s" % (text, prop.echo))
+        self.show_proposal(prop, text, "click")
+        self.click_sel = n
+        self.cam_dirty = True
 
     # ------------------------------------------------------------ UI callbacks (may run on the dpg callback thread: only flags / queues)
     def on_estop(self):
@@ -688,6 +920,7 @@ class App:
         self.t_key[user_data] = now
         k = user_data
         if k == "esc":
+            self.ui_req.append(("menuclose",))
             self.on_estop()
         elif k in ("slash", "help"):
             shift = dpg.is_key_down(dpg.mvKey_LShift) or (hasattr(dpg, "mvKey_RShift") and dpg.is_key_down(dpg.mvKey_RShift))
@@ -695,6 +928,9 @@ class App:
                 self.ui_req.append(("help",))
         elif self.typing():
             return
+        elif k[0] == "d" and k[1:].isdigit():
+            if self.menu is not None:
+                self.ui_req.append(("menu", int(k[1:]) - 1))
         elif k == "enter":
             self.req.append(("run_text",))
         elif k in ("y", "n") and self.pending is not None:
@@ -740,6 +976,32 @@ class App:
             elif r[0] == "stopnow":
                 if not self.busy:
                     self.stop_now_idle()
+            elif r[0] == "mclick":
+                self.on_mclick()
+            elif r[0] == "menu":
+                self.pick_menu(r[1])
+            elif r[0] == "menuclose":
+                if self.menu is not None:
+                    self.close_menu(clear=True)
+            elif r[0] == "swatch":
+                if not self.busy and not self.map_blocked() and r[1] in self.w.cubes:
+                    x0, y0 = dpg.get_item_rect_min("i_sw_%d" % r[1])
+                    self.open_menu(r[1], (x0, y0 + 24 * self.U))
+            elif r[0] == "cap":
+                cap = safety_mod.clamp_speed(r[1], 4.0)
+                self.cfg["speed_cap"] = cap
+                dpg.configure_item("sl_speed", max_value=cap)
+                if self.w.speed > cap:
+                    self.w.speed = cap
+                    dpg.set_value("sl_speed", cap)
+                    self.cfg["playback_speed"] = cap
+                self.save_cfg()
+            elif r[0] == "limits":
+                self.cfg["show_limits"] = bool(r[1])
+                self.painter.show_limits = bool(r[1])
+                self.draw_limits_3d()
+                self.save_cfg()
+                self.layout_key = None
 
     # ------------------------------------------------------------ STOP NOW
     def stop_now_idle(self):
@@ -914,7 +1176,7 @@ class App:
             if self.hints is not None:
                 self.hints.update(self.belt.running, grab)
         self.painter.paint_dynamic([(n, p[0], p[1], p[3], p[2], self.R.cube_set[n].rgb, n == att) for n, p in poses.items()],
-                                   (float(tcp[0]), float(tcp[1]), float(tcp[2])), bdraw)
+                                   (float(tcp[0]), float(tcp[1]), float(tcp[2])), bdraw, self.click_sel)
         for n in self.names:
             if n not in poses:
                 self._val("i_where_%d" % n, "not in the scene")
@@ -1104,8 +1366,14 @@ class App:
             c["x"], c["y"], c["yaw"] = 1000 * T[0, 3], 1000 * T[1, 3], math.degrees(sd.cube_yaw(T))
             self.applied[n] = self.state_tuple(n)
 
+    def on_cap(self, sender, app_data):
+        self.ui_req.append(("cap", float(app_data)))
+
+    def on_limits(self, sender, app_data):
+        self.ui_req.append(("limits", bool(app_data)))
+
     def on_speed(self):
-        self.w.speed = float(dpg.get_value("sl_speed"))
+        self.w.speed = safety_mod.clamp_speed(float(dpg.get_value("sl_speed")), self.cfg["speed_cap"])
         self.cfg["playback_speed"] = self.w.speed
         self.save_cfg()
 
@@ -1669,6 +1937,8 @@ class App:
                 if self.test and prop.errors and self.scn is None:
                     self.test_result = "NOPARSE"
                 continue
+            if self.unsafe(prop.tasks):
+                continue
             if prop.needs_confirm or (self.cfg["preview"] and self.calibrated() and ghost_mod.needs_preview(prop.tasks)):
                 self.show_proposal(prop, text, source)
                 continue
@@ -1691,6 +1961,7 @@ class App:
 
     def clear_pending(self):
         self.pending = None
+        self.click_sel = None
         self.end_ghost()
         if self.card is not None:
             self.chat.drop(self.card["card"])
@@ -1715,7 +1986,9 @@ class App:
                     self.chat_say("robot", "That plan does not work without the removed step: " + e, "red")
                 return
             tasks = res.tasks
+        keep_sel = self.click_sel
         self.clear_pending()
+        self.click_sel = keep_sel
         self.reply("OK, running %d step%s." % (len(tasks), "" if len(tasks) == 1 else "s"), speak=False)
         self.start_run(tasks, text, source)
 
@@ -1726,6 +1999,10 @@ class App:
         if self.busy or not self.calibrated() or self.calib["state"] == "running":
             self.chat_say("robot", "I cannot start yet: wait for the arm to finish, or for the calibration.", "amber")
             return False
+        if source != "auto" and self.unsafe(tasks):                  # last gate: the cubes may have moved since the plan card
+            return False
+        if source != "click":
+            self.click_sel = None
         self.task_rows = [[t.describe(self.names), "queued", ""] for t in tasks]
         self.run_card = None if source == "auto" else self.chat.run_card()
         self.refresh_tasks()
@@ -1798,6 +2075,10 @@ class App:
 
     # ------------------------------------------------------------ failure card (Retry / Skip / Reset cube)
     def drop_fail_card(self):
+        if self.refuse_c is not None:
+            self.chat.drop(self.refuse_c["card"])
+            self.refuse_c = None
+            self.painter.paint_refused(None)
         if self.fail is not None:
             self.chat.drop(self.fail["card"])
             self.fail = None
@@ -1835,6 +2116,8 @@ class App:
     def finish_command(self, tasks, recs, text, source, ok, n_ok, dt):
         """Chat summary of a command + failure card (or one automatic retry)."""
         stopped = self.cmd_stop
+        if self.click_sel is not None:
+            self.click_sel, self.cam_dirty = None, True
         failed = [(i, tasks[i], r) for i, r in enumerate(recs) if r.get("outcome") not in ("SUCCESS", "SKIPPED")]
         if ok:
             self.last_fail, self.last_cmd_ok = None, True
@@ -2286,6 +2569,38 @@ class App:
                     if time.perf_counter() > t_end:
                         raise RuntimeError("waitfor timeout: " + arg)
                     yield
+            elif op in ("mapclick", "camclick"):                  # click a cube (by number) on the map / in the camera image
+                n = int(arg)
+                pose = self.cube_poses()[n]
+                if op == "mapclick":
+                    u, v = self.painter.view.to_px(pose[0], pose[1])
+                    x0, y0 = dpg.get_item_rect_min("dl_map")
+                else:
+                    u, v = self.cam_pixels()[n][:2]
+                    x0, y0 = dpg.get_item_rect_min("img_cam")
+                got = self.click_at("map" if op == "mapclick" else "cam", u, v, (x0 + u, y0 + v))
+                self.tee("[scn] clicked cube %s" % got)
+                for _ in range(6):
+                    yield
+            elif op == "realclick":                               # a REAL mouse click (Windows cursor) on a cube: map|cam <n>
+                kind, n = arg.split()
+                pose = self.cube_poses()[int(n)]
+                if kind == "map":
+                    u, v = self.painter.view.to_px(pose[0], pose[1])
+                    x0, y0 = dpg.get_item_rect_min("dl_map")
+                else:
+                    u, v = self.cam_pixels()[int(n)][:2]
+                    x0, y0 = dpg.get_item_rect_min("img_cam")
+                self.real_click(x0 + u, y0 + v)
+                for _ in range(20):
+                    yield
+            elif op == "menu":                                    # choose the menu entry whose label contains the text
+                idx = next((i for i, it in enumerate(self.menu["items"]) if arg.lower() in it.label.lower()), -1) if self.menu else -1
+                self.tee("[scn] menu %r -> item %d" % (arg, idx))
+                self.pick_menu(idx)
+                yield
+                while not self.scn_settled(card_ok=True):
+                    yield
             elif op == "set":
                 exec(arg, {"self": self, "np": np})
             elif op == "click":
@@ -2297,6 +2612,39 @@ class App:
                 break
             yield
         self.tee("[scn] done; catches recorded: %d" % len(self.R.belt.catches))
+
+    def real_click(self, cx, cy):
+        """Test hook: press the real left mouse button at viewport client position (cx, cy)."""
+        u = ctypes.windll.user32
+        hw = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def cb(h, _):
+            pid = wintypes.DWORD()
+            u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+            if pid.value == os.getpid() and u.IsWindowVisible(h):
+                n = u.GetWindowTextLengthW(h)
+                bf = ctypes.create_unicode_buffer(n + 1)
+                u.GetWindowTextW(h, bf, n + 1)
+                if "Pick & Place" in bf.value:
+                    hw.append(h)
+            return True
+        u.EnumWindows(cb, 0)
+        if not hw:
+            self.tee("[scn] realclick: no window")
+            return
+        pt = wintypes.POINT(0, 0)
+        u.ClientToScreen(hw[0], ctypes.byref(pt))
+        u.SetForegroundWindow(hw[0])
+        u.SetCursorPos(int(pt.x + cx), int(pt.y + cy))
+        time.sleep(0.15)
+        for _ in range(3):
+            self.pump(force=True)
+            time.sleep(0.05)
+        u.mouse_event(0x0002, 0, 0, 0, 0)
+        time.sleep(0.08)
+        u.mouse_event(0x0004, 0, 0, 0, 0)
+        self.tee("[scn] real click at screen %d,%d" % (pt.x + cx, pt.y + cy))
 
     def set_sliders(self, x, y, yaw_deg):
         self.set_cube_state(self.sel, x, y, yaw_deg)

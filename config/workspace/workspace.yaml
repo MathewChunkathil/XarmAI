@@ -75,3 +75,12 @@ conveyor:
   pregrasp_above_m: 0.05          # TCP height above the grasp point while hover-tracking (open finger tips stay 3 cm above the cube top)
   track_descend_speed_m_s: 0.20   # peak TCP speed of the tracking descent (time raised when joint limits bind)
   stop_margin_m: 0.004            # cube must stay this far from the end stop until the grasp is closed
+
+# ---- Safety box (GUI v2 phase 4). Any pick or place point outside is REFUSED before the plan card. PLACEHOLDER: unmeasured, sim only. ----
+# A point is safe when it is inside the x / y box AND between min_reach_m and max_reach_m from the robot base axis.
+# Covers the pick zone, the 3 place zones (targets and slots) and the conveyor lane. Drawn dashed on the scene map and as lines in 3D.
+safety:
+  x_m: [0.12, 0.62]
+  y_m: [-0.40, 0.42]
+  min_reach_m: 0.14
+  max_reach_m: 0.72

@@ -1,4 +1,4 @@
-# GUI v2 plan — STATUS: Phase 3 done (talk). Phases 4-7 open.
+# GUI v2 plan — STATUS: Phase 4 done (click to act + safety box). Phases 5-7 open.
 
 SIMULATION ONLY. Nothing here is built yet. Mark each item OK / change / drop.
 

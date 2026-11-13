@@ -162,6 +162,17 @@ class Chat:
                 self._button(bar, "Reset cube", app.on_card_btn, "resetcube", w, None)
         return d
 
+    def refuse_card(self, headline, reasons, note="Nothing was moved."):
+        """Refusal card (safety box): red headline, one plain-language reason per refused step, no Yes button."""
+        card = self._card("card_fail")
+        d = {"card": card, "kind": "refuse"}
+        self._txt(card, headline, "red")
+        for r in reasons:
+            self._txt(card, r, "soft")
+        if note:
+            self._txt(card, note, "muted")
+        return d
+
     def run_card(self):
         card = self._card("card_run")
         return {"card": card, "kind": "run", "rows": []}

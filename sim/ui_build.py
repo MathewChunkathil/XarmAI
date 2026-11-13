@@ -40,10 +40,18 @@ HELP_TEXT = (
     "  pick the cube on the conveyor and place it on the blue cube\n"
     "  catch everything from the belt into zone 3 / stop catching\n"
     "\n"
+    "CLICK TO ACT\n"
+    "  Click a cube on the scene map or in the camera view (or its colour\n"
+    "  square in 'What is where'): a menu offers Place in zone, Stack on,\n"
+    "  Feed to belt, Back to start. The choice shows the same plan card.\n"
+    "  The dashed SAFETY BOX on the map is the limit: a pick or place\n"
+    "  outside it is refused, with the reason. Number keys 1-9 pick a\n"
+    "  menu entry, Esc closes the menu.\n"
+    "\n"
     "STATUS COLOURS\n"
     "  green = OK   amber = waiting / warning   red = problem\n"
     "\n"
-    "Walkthrough and click-to-act are coming in the next versions.")
+    "The walkthrough is coming in a next version.")
 
 
 # ------------------------------------------------------------------------------------------------ helpers
@@ -97,10 +105,11 @@ def build_all(app):
         _belt(app, dpg)
         _last(app, dpg)
         _bottom(app, dpg)
-    _tips(app, dpg)
     _details(app, dpg)
+    _tips(app, dpg)
     _health_popup(app, dpg)
     _help_popup(app, dpg)
+    _menu_popup(app, dpg)
 
 
 def _banner(app, dpg):
@@ -164,13 +173,13 @@ def _talk(app, dpg):
 
 def _map(app, dpg):
     with panel(app, dpg, "p_map"):
-        title(app, dpg, "Scene map (top view)")
+        title(app, dpg, "Scene map - click a cube")
         dpg.add_drawlist(width=100, height=100, tag="dl_map")
 
 
 def _cam(app, dpg):
     with panel(app, dpg, "p_cam"):
-        title(app, dpg, "Camera - C270 (simulated)")
+        title(app, dpg, "Camera (simulated) - click a cube")
         dpg.add_image("tex_cam", tag="img_cam", width=100, height=56)
 
 
@@ -180,8 +189,8 @@ def _info(app, dpg):
         for n in app.names:
             with dpg.group(horizontal=True):
                 r_, g_, b_ = app.R.cube_set[n].rgb
-                dpg.add_button(label=" ", tag="i_sw_%d" % n, width=16, height=16)
-                size(app, "i_sw_%d" % n, 16, 16)
+                dpg.add_button(label=" ", tag="i_sw_%d" % n, width=22, height=22, callback=app.on_swatch, user_data=n)
+                size(app, "i_sw_%d" % n, 22, 22)
                 dpg.bind_item_theme("i_sw_%d" % n, app.th["cube"][n][True])
                 text(app, dpg, "%s (cube %d)" % (app.names[n].title(), n), "text", tag="i_name_%d" % n)
             text(app, dpg, "-", "muted", tag="i_where_%d" % n, wrap=0)
@@ -302,7 +311,7 @@ def _bottom(app, dpg):
         text(app, dpg, "", "muted", tag="t_report")
     with dpg.group(horizontal=True, tag="g_bot_r"):
         text(app, dpg, "Speed", "muted")
-        dpg.add_slider_float(tag="sl_speed", min_value=0.25, max_value=4.0, default_value=app.cfg["playback_speed"], format="%.2fx",
+        dpg.add_slider_float(tag="sl_speed", min_value=0.25, max_value=app.cfg["speed_cap"], default_value=app.cfg["playback_speed"], format="%.2fx",
                              width=120, callback=app.on_speed)
         size(app, "sl_speed", 120, None)
         text(app, dpg, "Text size", "muted")
@@ -332,7 +341,11 @@ TIPS = {"ck_speak": "Read the robot's answers and questions aloud.",
         "sl_feedpos": "Where on the belt a fed cube starts. Voice: 'feed the red cube at 12 cm'.",
         "ck_autofeed": "Feed a cube again and again. Voice: 'feed a cube every 10 seconds', 'stop feeding'.",
         "ck_autocatch": "The arm catches every cube that arrives on the belt. Voice: 'catch everything from the belt into zone 3', 'stop catching'.",
-        "cb_catch": "Where caught cubes go: a place zone, or on top of another cube."}
+        "cb_catch": "Where caught cubes go: a place zone, or on top of another cube.",
+        "sl_cap": "The playback Speed slider can never go above this. Lower it for a slower, safer demo.",
+        "ck_limits": "Draw the dashed SAFETY BOX (the arm refuses picks and places outside it).",
+        "sl_speed": "Playback speed of the arm (capped by Details > Safety > Speed cap).",
+        "i_sw_1": "Click for actions on this cube.", "i_sw_2": "Click for actions on this cube.", "i_sw_3": "Click for actions on this cube."}
 
 
 def _tips(app, dpg):
@@ -403,6 +416,7 @@ def _details(app, dpg):
                 text(app, dpg, "STARTUP CHECK", "accent")
                 dpg.add_separator()
                 _health_rows(app, dpg, "d", compact=True)
+
             with panel(app, dpg, "d_last", no_scrollbar=False):
                 text(app, dpg, "LAST RUN", "accent")
                 dpg.add_separator()
@@ -414,6 +428,18 @@ def _details(app, dpg):
                     text(app, dpg, lab, "muted")
                     dpg.add_text("-", tag=tag)
                 text(app, dpg, "", "soft", tag="belt_info", wrap=0)
+
+            with panel(app, dpg, "d_safe", no_scrollbar=False):
+                text(app, dpg, "SAFETY", "accent")
+                dpg.add_separator()
+                text(app, dpg, app.limits_text(), "soft", tag="t_limits", wrap=0)
+                dpg.add_spacer(height=4)
+                text(app, dpg, "Speed cap", "muted")
+                dpg.add_slider_float(tag="sl_cap", min_value=0.25, max_value=4.0, default_value=app.cfg["speed_cap"], format="%.2fx",
+                                     width=-1, callback=app.on_cap)
+                dpg.add_spacer(height=4)
+                dpg.add_checkbox(label="Show safety box", tag="ck_limits", default_value=app.cfg["show_limits"],
+                                 callback=app.on_limits)
             with panel(app, dpg, "log_win", no_scrollbar=False):
                 with dpg.group(horizontal=True):
                     text(app, dpg, "LOG", "accent")
@@ -451,6 +477,13 @@ def _health_popup(app, dpg):
             size(app, "p_recheck", 120, 28)
             size(app, "p_close", 100, 28)
             text(app, dpg, "", "muted", tag="p_msg")
+
+
+def _menu_popup(app, dpg):
+    """Click-a-cube menu (content is rebuilt by App.open_menu each time)."""
+    with dpg.window(tag="menu_win", no_title_bar=True, no_move=True, no_resize=True, no_scrollbar=True, no_collapse=True,
+                    no_saved_settings=True, show=False, width=300, height=300, pos=[0, 0]):
+        pass
 
 
 def _help_popup(app, dpg):
@@ -498,7 +531,7 @@ def apply_layout(app, vw, vh):
     d = L["details"]
     dpg.configure_item("details_win", pos=[d.x, d.y], width=d.w, height=d.h, show=app.details_open)
     inner_w = d.w - int(24 * U)
-    fr = (("d_kin", 0.23), ("d_plot", 0.17), ("d_calib", 0.22), ("d_last", 0.18), ("log_win", 0.20))
+    fr = (("d_kin", 0.20), ("d_plot", 0.14), ("d_calib", 0.20), ("d_last", 0.15), ("d_safe", 0.15), ("log_win", 0.16))
     for tag, f in fr:
         dpg.configure_item(tag, width=int(inner_w * f) - int(8 * U), height=d.h - int(18 * U))
     # fixed widths / heights (after a scale change)
@@ -510,7 +543,7 @@ def apply_layout(app, vw, vh):
         if rh is not None and tag not in place:
             kw["height"] = rh
         if kw and dpg.does_item_exist(tag) and tag not in ("p_banner", "p_talk", "p_map", "p_cam", "p_info", "p_cubes", "p_belt", "p_last",
-                                                            "d_kin", "d_plot", "d_calib", "d_last", "log_win"):
+                                                            "d_kin", "d_plot", "d_calib", "d_last", "d_safe", "log_win"):
             dpg.configure_item(tag, **kw)
     # health popup centred
     pw_, ph_ = int(520 * U), int(405 * U)

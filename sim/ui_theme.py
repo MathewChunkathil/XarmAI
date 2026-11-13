@@ -8,6 +8,7 @@ NORMAL = {
     "primary": (46, 124, 246), "primary_hover": (70, 146, 255), "primary_active": (34, 100, 210),
     "hint": (150, 158, 175), "zone_pick": (150, 160, 180), "belt_edge": (110, 114, 124), "belt_arrow": (170, 176, 190),
     "cube_edge": (255, 255, 255), "grab": (255, 80, 200), "endstop": (240, 130, 60), "ghost": (60, 220, 255),
+    "limit": (236, 96, 96), "select": (255, 235, 90),       # safety box lines / clicked-cube highlight
 }
 HIGH_CONTRAST = {
     "bg": (0, 0, 0), "panel": (8, 8, 8), "panel2": (30, 30, 30), "text": (255, 255, 255), "muted": (214, 214, 214),
@@ -17,6 +18,7 @@ HIGH_CONTRAST = {
     "primary": (0, 100, 220), "primary_hover": (30, 130, 255), "primary_active": (0, 70, 170),
     "hint": (200, 200, 200), "zone_pick": (220, 226, 240), "belt_edge": (200, 200, 200), "belt_arrow": (255, 255, 255),
     "cube_edge": (255, 255, 255), "grab": (255, 140, 225), "endstop": (255, 175, 95), "ghost": (110, 235, 255),
+    "limit": (255, 140, 140), "select": (255, 245, 120),
 }
 CHIP = {"Calibrating": (246, 188, 70), "Ready": (70, 130, 220), "Running": (64, 150, 255), "Done": (74, 205, 125),
         "Failed": (240, 96, 96)}
