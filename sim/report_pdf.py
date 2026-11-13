@@ -267,16 +267,22 @@ def _mono_text(f, rect, text, fs=6.6, title=None):
 
 
 # ----------------------------------------------------------------------------------------------- pages
-def page_cover(doc, runs, bad, title, calib):
+def page_cover(doc, runs, bad, title, calib, session=None):
     f = doc.fig()
     f.text(0.06, 0.80, title, fontsize=26, fontweight="bold", color=INK)
-    f.text(0.06, 0.755, "xArm 5 cube pick-and-place — per-run kinematics / dynamics validation",
-           fontsize=12.5, color=MUTED)
+    f.text(0.06, 0.755, ("xArm 5 cube pick-and-place — session story, calculation sheets, kinematics / dynamics validation" if session
+                         else "xArm 5 cube pick-and-place — per-run kinematics / dynamics validation"), fontsize=12.5, color=MUTED)
     ok = sum(1 for r in runs if r["outcome"] == "SUCCESS")
     lines = [("Generated", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
              ("Git hash (report tool)", git_short()),
              ("Git hash (logs)", ", ".join(sorted({r["git"] for r in runs})) or "-"),
              ("Runs in report", "%d  (%d success)%s" % (len(runs), ok, ("  |  %d log(s) skipped" % len(bad)) if bad else ""))]
+    if session:
+        st = session.get("stats") or {}
+        n_cmd = sum(1 for e in (session.get("events") or []) if e.get("kind") == "command")
+        lines.append(("Session", "%d command%s, %d catch%s from the belt%s" % (
+            n_cmd, "" if n_cmd == 1 else "s", len(session.get("catches") or []), "" if len(session.get("catches") or []) == 1 else "es",
+            ("  |  %.0f %% of %d arm tasks OK" % (st["success_pct"], st["n"])) if st.get("n") else "")))
     if runs:
         lines.append(("Run time span", "%s  ..  %s" % (runs[0]["timestamp"], runs[-1]["timestamp"])))
     if calib:
@@ -645,8 +651,11 @@ def page_appendix(doc):
 
 
 # ----------------------------------------------------------------------------------------------- entry points
-def build_report(log_paths, out_dir, title=None, png_dir=None):
-    """Build the PDF from kin_log files (TXT or CSV paths). Returns the PDF path. Never raises on one bad log."""
+def build_report(log_paths, out_dir, title=None, png_dir=None, session=None):
+    """Build the PDF. log_paths: kin_log files (TXT or CSV paths; may be empty when a session is given). session (optional dict):
+    {"events": [...], "records": [task records with "calc"], "catches": [belt catch records], "stats": {...}} adds the session story,
+    the per-task calculation sheets and the conveyor calculation sheets BEFORE the kinematics pages. Returns the PDF path.
+    Never raises on one bad log or one bad page."""
     os.makedirs(out_dir, exist_ok=True)
     runs, bad = [], []
     seen = set()
@@ -665,16 +674,28 @@ def build_report(log_paths, out_dir, title=None, png_dir=None):
     calib = load_calib()
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     out = os.path.join(out_dir, "%s_xarm_sim_report.pdf" % stamp)
+    n_try = 1
+    while os.path.exists(out):                      # two reports in the same second must not overwrite each other
+        out = os.path.join(out_dir, "%s_%d_xarm_sim_report.pdf" % (stamp, n_try))
+        n_try += 1
     title = title or "XarmAI simulation report"
     with PdfPages(out, metadata={"Title": title, "Subject": "SIMULATION ONLY"}) as pdf:
         doc = _Doc(pdf)
         if png_dir:
             os.makedirs(png_dir, exist_ok=True)
             doc.png_dir = png_dir
-        page_cover(doc, runs, bad, title, calib)
-        steps = [lambda: page_summary(doc, runs), lambda: page_scatter(doc, runs, ws)]
-        for r in runs:
-            steps.append(lambda r=r: pages_run(doc, r))
+        page_cover(doc, runs, bad, title, calib, session)
+        steps = []
+        if session:
+            from sim import report_pages as pg
+            events, records, catches = session.get("events") or [], session.get("records") or [], session.get("catches") or []
+            steps.append(lambda: pg.page_story(doc, events, session.get("stats")))
+            steps.append(lambda: pg.pages_task_calc(doc, records))
+            steps.append(lambda: pg.pages_catches(doc, catches))
+        if runs:
+            steps += [lambda: page_summary(doc, runs), lambda: page_scatter(doc, runs, ws)]
+            for r in runs:
+                steps.append(lambda r=r: pages_run(doc, r))
         steps.append(lambda: page_appendix(doc))
         for st in steps:
             try:

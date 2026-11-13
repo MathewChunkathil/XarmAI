@@ -34,6 +34,9 @@ DEFAULTS = {
              "feed_pos_cm": 4.0, "auto_feed_s": 10.0,       # where on the belt a fed cube starts; auto-feed interval (the ON state is never saved)
              "auto_catch": False, "catch_kind": "zone", "catch_zone": 1, "catch_cube": 3},
     "start_layout": None,               # {"1": [x_mm, y_mm, yaw_deg], ...}  saved with "Save as start"
+    "mission_best": {},                 # {scenario id: {"score": int, "time_s": float, "stamp": str}}  best scenario scores (sim/missions.py)
+    "auto_confirm_demo": False,         # scenarios / session replay answer the plan card by themselves (demo mode)
+    "rec_max_s": 60,                    # a recording stops by itself after this many seconds (keeps the clip small)
 }
 
 
@@ -94,6 +97,16 @@ def clean(d):
             except (TypeError, ValueError, IndexError, KeyError):
                 pass
         out["start_layout"] = good or None
+    out["auto_confirm_demo"] = _bool(d.get("auto_confirm_demo"), False)
+    out["rec_max_s"] = int(_num(d.get("rec_max_s"), 5, 600, 60))
+    mb, good = d.get("mission_best"), {}
+    if isinstance(mb, dict):
+        for k, v in mb.items():
+            if isinstance(v, dict):
+                sc, ts = _num(v.get("score"), 0, 1e6, None), _num(v.get("time_s"), 0, 1e6, None)
+                if sc is not None and ts is not None:
+                    good[str(k)] = {"score": int(sc), "time_s": ts, "stamp": str(v.get("stamp", ""))[:32]}
+    out["mission_best"] = good
     out["version"] = VERSION
     return out
 

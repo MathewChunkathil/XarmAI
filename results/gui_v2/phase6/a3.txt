@@ -1,0 +1,29 @@
+wait 1
+cmd put the red cube in zone 2
+click yes
+waitidle
+cmd where is the red cube?
+cmd start the conveyor
+cmd feed the green cube and pick the green cube from the belt and place it in zone 3
+click yes
+waitidle
+set self.R.plan_place = lambda *a, **k: (None, "NO_IK")
+cmd put the blue cube in zone 1
+click yes
+waitidle
+shot c1_failure_card
+set self.R.__dict__.pop("plan_place", None)
+set self.on_report()
+waitfor not self.report_busy
+wait 1
+shot c2_report_msg
+set self.results.open()
+wait 1
+shot c3_window
+set self.dpg.set_value("ck_autoconfirm", True); self.cfg['auto_confirm_demo']=True
+set self.start_mission("mixed")
+waitfor self.driver is None
+wait 1
+shot c4_mixed_result
+set self.save_session()
+end

@@ -1,0 +1,18 @@
+# Scenarios ("missions") for the control app: score formula + par times.  SIMULATION ONLY.
+# Every number here is a PLACEHOLDER weight for the demo score, not a measurement. Change freely.
+#
+#   score = points_full * (steps_ok / steps_total)                       # what the robot got done
+#         + accuracy_bonus * max(0, 1 - mean_place_error_mm / accuracy_ref_mm)   # how precisely (placed steps only)
+#         - time_penalty_per_s * max(0, robot_time_s - par_s)            # slower than par costs points
+#   score is rounded and never below 0. robot_time_s = simulated seconds the arm / belt tasks took
+#   (independent of the playback speed and of the time you take to press Yes).
+score:
+  points_full: 1000
+  accuracy_bonus: 200
+  accuracy_ref_mm: 10.0
+  time_penalty_per_s: 2.0
+par_s:                      # par (target) robot time per scenario, simulated seconds
+  sort: 90
+  tower: 60
+  belt3: 150
+  mixed: 120

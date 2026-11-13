@@ -1,0 +1,30 @@
+wait 1
+set self.results.open()
+wait 1
+shot b0_scenarios_window
+set self.dpg.set_value("ck_autoconfirm", True); self.cfg['auto_confirm_demo']=True
+set self.toggle_rec()
+set self.start_mission("tower")
+waitfor self.pending is not None
+shot b1_mission_card
+waitfor self.driver is None
+wait 1
+shot b2_mission_result
+set self.stop_rec()
+set self.save_screenshots()
+wait 1
+set self.save_session()
+wait 1
+shot b3_session_saved
+set self.dpg.configure_item("scn_win", show=False)
+set self.start_replay(self.results.chosen_path())
+waitfor self.pending is not None
+shot b4_replay_card
+waitfor self.driver is None
+wait 1
+shot b5_replay_done
+set self.on_report()
+waitfor not self.report_busy
+wait 1
+shot b6_report_msg
+end

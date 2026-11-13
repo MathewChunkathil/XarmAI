@@ -23,6 +23,7 @@ HELP_TEXT = (
     "  Enter   run the typed command\n"
     "  Y / N   answer the plan card (Yes / No)\n"
     "  R       reset all cubes to their start spots\n"
+    "  P       pause / continue a running scenario or replay\n"
     "  ?       this help\n"
     "\n"
     "TALK\n"
@@ -51,6 +52,16 @@ HELP_TEXT = (
     "STATUS COLOURS\n"
     "  green = OK   amber = waiting / warning   red = problem\n"
     "  The bar under the status line shows a Tip when the robot is idle.\n"
+    "\n"
+    "RESULTS\n"
+    "  Make PDF report: session story (what you said, how it was understood,\n"
+    "    the confirmation, the outcome), a calculation sheet per task and per\n"
+    "    belt catch, then the kinematics pages. It opens when it is ready.\n"
+    "  Scenarios: sort by colour, build a tower, catch 3 from the belt, mixed.\n"
+    "    You get a score and a best score. The same window saves a session\n"
+    "    and replays it later. 'Answer the plan cards for me' = demo mode.\n"
+    "  Screenshot and Record save pictures and a short MP4 clip of the 3D view\n"
+    "    and the camera to results/recordings.\n"
     "\n"
     "LEARN\n"
     "  Tour: six stops (status, talk, map, cubes, conveyor, details).\n"
@@ -136,6 +147,9 @@ def _chips(app, dpg):
         for tag in ("chip_cal", "chip_voice", "chip_brain", "chip_belt"):
             btn(app, dpg, "...", tag, app.on_chip, 208, 28, app.th["chip_wait"])
     text(app, dpg, "SIMULATION ONLY", "amber", tag="t_sim")
+    text(app, dpg, "", "soft", tag="t_stats")                     # live session numbers (sim/stats.py), full text in the tooltip
+    with dpg.tooltip("t_stats"):
+        text(app, dpg, "", "text", tag="t_stats_tip")
 
 
 def _talk(app, dpg):
@@ -212,6 +226,9 @@ def _info(app, dpg):
         dpg.add_spacer(height=4)
         title(app, dpg, "Last command")
         text(app, dpg, "-", "soft", tag="i_last", wrap=0)
+        dpg.add_spacer(height=4)
+        title(app, dpg, "This session")
+        text(app, dpg, "No arm task yet.", "soft", tag="i_stats", wrap=0)
 
 
 def _cubes(app, dpg):
@@ -315,7 +332,10 @@ def _bottom(app, dpg):
         btn(app, dpg, "Make PDF report", "b_report", app.on_report, 150, 36, app.th["primary"])
         btn(app, dpg, "Help  (?)", "b_help", app.on_help, 86, 36, app.th["ghost"])
         btn(app, dpg, "3D window", "b_3d", app.on_3d, 100, 36, app.th["ghost"])
-        text(app, dpg, "", "muted", tag="t_report")
+        btn(app, dpg, "Scenarios", "b_scn", app.on_scn, 110, 36, app.th["ghost"])
+        btn(app, dpg, "Screenshot", "b_shot", app.on_shot, 104, 36, app.th["ghost"])
+        btn(app, dpg, "Record", "b_rec", app.on_rec, 112, 36, app.th["ghost"])
+        text(app, dpg, "", "muted", tag="t_report", show=False)        # report messages go to the chat now (bottom bar is full)
     with dpg.group(horizontal=True, tag="g_bot_r"):
         text(app, dpg, "Speed", "muted")
         dpg.add_slider_float(tag="sl_speed", min_value=0.25, max_value=app.cfg["speed_cap"], default_value=app.cfg["playback_speed"], format="%.2fx",
@@ -338,7 +358,11 @@ TIPS = {"ck_speak": "Read the robot's answers and questions aloud.",
         "b_details": "Kinematics, joint plot, calibration, startup check, log.",
         "b_3d": "Bring the 3D window to the front, or send it behind.",
         "b_calguide": "What calibration is, what the numbers mean, when to recalibrate, and the Recalibrate button.",
-        "b_report": "Build a PDF with the numbers of this session's runs and open it.",
+        "b_report": "Build a PDF of this session: what you said, how I understood it, the calculation sheets, the kinematics. Then open it.",
+        "b_scn": "Scenarios (sort, tower, catch from the belt) with a score, and save / replay a session. While one runs this button pauses it.",
+        "b_shot": "Save a picture of the app, the 3D view and the camera view to results/recordings.",
+        "b_rec": "Record a short clip of the 3D view and the camera view (MP4) to results/recordings. Click again to stop.",
+        "t_stats": "Arm tasks of this session: share that worked, mean place error, mean simulated time per task.",
         "b_hc": "Switch between the normal and the high-contrast colours.",
         "chip_voice": "Click for the startup check.", "chip_brain": "Click for the startup check.",
         "chip_cal": "Click for the startup check.", "chip_belt": "Conveyor state. The controls are on the right.",
@@ -531,6 +555,7 @@ def apply_layout(app, vw, vh):
     dpg.configure_item("b_estop", pos=[r.x, r.y], width=r.w, height=r.h)
     dpg.configure_item("g_chips", pos=[L["chips"].x, L["chips"].y])
     dpg.configure_item("t_sim", pos=[L["chips"].x + L["chips"].w - int(130 * U), L["chips"].y + int(6 * U)])
+    dpg.configure_item("t_stats", pos=[L["chips"].x + int((4 * (208 + 8) + 10) * U), L["chips"].y + int(6 * U)])
     b = L["bottom"]
     dpg.configure_item("g_bot_l", pos=[b.x, b.y + int(2 * U)])
     right_w = int(U * (46 + 120 + 62 + 40 + 40 + 112 + 8 * 7))

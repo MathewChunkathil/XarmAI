@@ -1,4 +1,4 @@
-# GUI v2 plan — STATUS: Phase 5 done (learn: tour, missions, hints, calibration guide). Phases 6-7 open.
+# GUI v2 plan — STATUS: Phase 6 done (results: PDF story + calc sheets, stats strip, scenarios, record, session replay). Phase 7 open.
 
 SIMULATION ONLY. Nothing here is built yet. Mark each item OK / change / drop.
 

@@ -2,7 +2,9 @@
 
     .venv\\Scripts\\python -I scripts\\make_report.py [--logs results/kin_logs] [--since YYYYMMDD_HHMMSS] [--last N]
                                                       [--runs-csv results/sim_demo/runs.csv] [--out results/reports]
-Writes <out>/<YYYYMMDD_HHMMSS>_xarm_sim_report.pdf and prints its path.
+                                                      [--session results/sessions/<stamp>.json] [--open]
+--session adds the session story, the per-task calculation sheets and the conveyor calculation sheets (before the kinematics
+pages); then --logs is optional (without any kin log only the session pages + appendix are made). Writes <out>/<YYYYMMDD_HHMMSS>_xarm_sim_report.pdf and prints its path.
 """
 import argparse
 import csv
@@ -23,6 +25,8 @@ def main():
     ap.add_argument("--runs-csv", default=os.path.join(ROOT, "results", "sim_demo", "runs.csv"),
                     help="batch runs.csv (only used for a cross-check line in the console)")
     ap.add_argument("--out", default=os.path.join(ROOT, "results", "reports"))
+    ap.add_argument("--session", default=None, help="session JSON saved by the app (results/sessions/*.json): story + calculation sheets")
+    ap.add_argument("--open", action="store_true", help="open the PDF when done (Windows)")
     ap.add_argument("--png-dir", default=None, help="also save every page as PNG here (preview)")
     a = ap.parse_args()
     txts = sorted(glob.glob(os.path.join(a.logs, "*.txt")))
@@ -30,7 +34,19 @@ def main():
         txts = [p for p in txts if os.path.basename(p)[:15] >= a.since]
     if a.last:
         txts = txts[-a.last:]
-    if not txts:
+    session = None
+    if a.session:
+        from sim import session_log
+        from sim import stats as stats_mod
+        try:
+            session = session_log.load_session(a.session)
+        except ValueError as e:
+            print("session: %s" % e, file=sys.stderr)
+            return 1
+        session["stats"] = session.get("stats") or stats_mod.summarize(session.get("records", []))
+        if a.since is None and not a.last:             # only the kin logs of that session
+            txts = [p for p in txts if os.path.basename(p)[:15] >= (session.get("started", "")[:19].replace("-", "").replace(":", "").replace("T", "_"))]
+    if not txts and session is None:
         print("no kin logs found in %s" % a.logs, file=sys.stderr)
         return 1
     if os.path.exists(a.runs_csv):
@@ -42,7 +58,10 @@ def main():
         except Exception as e:
             print("runs.csv unreadable: %s" % e, file=sys.stderr)
     print("logs: %d" % len(txts))
-    print(build_report(txts, a.out, png_dir=a.png_dir))
+    out = build_report(txts, a.out, png_dir=a.png_dir, session=session)
+    print(out)
+    if a.open and hasattr(os, "startfile"):
+        os.startfile(out)
     return 0
 
 

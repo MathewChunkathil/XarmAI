@@ -26,6 +26,8 @@ from candidate_evaluator import Obstacle, evaluate, format_table, generate, rank
 from candidate_evaluator.generate import pose_to_matrix  # noqa: E402
 from candidate_evaluator.ik_backend import joint_margin  # noqa: E402
 from candidate_evaluator.neighbors import neighbor_hit, tool_yaw_of  # noqa: E402
+from candidate_evaluator.types import STATUS_REJECTED  # noqa: E402
+from cube_perception.pnp import DEFAULT_CFG  # noqa: E402
 from cube_perception import (cube_yaw, estimate_cube_pose, fold_yaw, identify_cubes, load_cube_set,  # noqa: E402
                              median_pose, to_base)
 from sim import commands as cmd  # noqa: E402
@@ -196,7 +198,7 @@ class TaskRunner:
         (z snapped to the stack levels). -> (ests {cube: dict}, info)."""
         P = self.P
         n_frames = M["n_frames"] if n_frames is None else n_frames
-        per = {n: {"Ts": [], "ids": set(), "reasons": []} for n in self.cube_set}
+        per = {n: {"Ts": [], "ids": set(), "reasons": [], "rms": [], "ids_f": []} for n in self.cube_set}
         img0, dets0 = None, {}
         for f in range(n_frames):
             img = P.grab()
@@ -208,6 +210,8 @@ class TaskRunner:
                 if r.valid:
                     per[n]["Ts"].append(r.T_cam_cube)
                     per[n]["ids"].update(r.tag_ids_used)
+                    per[n]["rms"].append(float(r.rms_px))
+                    per[n]["ids_f"].append(sorted(int(i) for i in r.tag_ids_used))
                 else:
                     per[n]["reasons"].append(r.invalid_reason)
         ests = {}
@@ -216,7 +220,8 @@ class TaskRunner:
                 Tcc = median_pose(v["Ts"])
                 Tb = to_base(P.T_base_cam, Tcc, self.table_z, self.edge, max_level=M["max_level"])
                 ests[n] = {"x": float(Tb[0, 3]), "y": float(Tb[1, 3]), "z": float(Tb[2, 3]), "yaw": cube_yaw(Tb),
-                           "T_cc": Tcc, "valid": len(v["Ts"]), "ids": sorted(v["ids"])}
+                           "T_cc": Tcc, "valid": len(v["Ts"]), "ids": sorted(v["ids"]),
+                           "rms": v["rms"], "ids_f": v["ids_f"], "bad": list(v["reasons"])}
         owned = {i for m in self.cube_set.values() for i in m.ids}
         info = {"img": img0, "dets": {i: c for i, c in dets0.items() if i in owned},
                 "reasons": {n: v["reasons"] for n, v in per.items() if v["reasons"]}}
@@ -296,11 +301,14 @@ class TaskRunner:
                 "cube_ids": self.cube_set[task.cube].ids if task.cube in self.cube_set else [],
                 "target": task.describe(self.names), "src_pick": "-", "src_target": "-", "stem": "task%02d_%s" % (idx, task.short(self.names))}
         P.task_meta = meta
+        sim_t0 = float(self.w.sim_t)
         try:
             rec = P.run_logged(idx, lambda: self._run_task(task, idx, meta), task_meta=meta)
         finally:
             P.task_meta = None
         rec["task_idx"], rec["task_text"] = idx, task.describe(self.names)
+        rec["cycle_s"] = float(self.w.sim_t) - sim_t0              # simulated seconds this task took (stats strip, PDF)
+        rec["kin_stem"] = meta.get("stem", "")
         self.records.append(rec)
         return rec
 
@@ -407,6 +415,7 @@ class TaskRunner:
         ests, info = self.perceive_all()
         pose_a, src_a = self.locate(A, ests)
         rec["src_pick"], meta["src_pick"] = src_a, src_a
+        calc = rec["calc"] = self._calc_start(task, A, ests, src_a)
         head = ["task %02d  %s" % (idx, task.describe(self.names))]
         if pose_a is None:
             rec["outcome"] = "PERCEPTION_FAIL"
@@ -455,6 +464,8 @@ class TaskRunner:
             src_t = "stack on %s: B pose from %s" % (self.names[B], src_b)
             ref = B
         rec["src_target"], meta["src_target"] = src_t, src_t
+        calc["target"] = {"x_m": tgt["x"], "y_m": tgt["y"], "z_m": tgt["z"], "yaw_deg": math.degrees(tgt["yaw"]), "src": src_t,
+                          "action": task.action}
         log("  pick pose source : %s" % src_a)
         log("  target           : %s -> (%.3f, %.3f, %.3f)" % (src_t, tgt["x"], tgt["y"], tgt["z"]))
 
@@ -468,6 +479,7 @@ class TaskRunner:
         P._cands = [(c.candidate_id, c.rejection_reason or "ok", "", math.degrees(c.grasp_yaw_rad), c.score.total)
                     for c in cands]
         res = rank(cands, P.cfg["ranking"])
+        calc["grasp"] = self._calc_grasp(cands, res)
         log(format_table(cands))
         if obs_pick:
             log("  neighbours considered: %s -> %d of %d candidates rejected NEIGHBOR_COLLISION" % (
@@ -503,6 +515,8 @@ class TaskRunner:
             return rec
         c = chosen
         rec["chosen_id"] = c.candidate_id
+        calc["grasp"].update(chosen_id=c.candidate_id, chosen_rank_feasible=chosen_rank + 1, place_rejects=dict(plan_fail),
+                             approach_m=float(c.approach_distance_m), lift_m=float(c.lift_distance_m))
         rec.update(chosen_yaw_deg=math.degrees(c.grasp_yaw_rad), chosen_rank=chosen_rank + 1, total=c.score.total)
         P._ik_targets = [
             ("pregrasp", pose_to_matrix(c.pregrasp_pose), c.q_start, c.q_pregrasp),
@@ -578,6 +592,10 @@ class TaskRunner:
                            "zone": self.rec.get(ref, {}).get("zone")}
             self.support[A] = ref
         rec.update(place_err_mm=perr, place_yaw_err_deg=yerr)
+        calc["place"] = {"err_mm": perr, "yaw_err_deg": yerr, "tol_mm": tol, "upright": bool(rec["upright"]),
+                         "outcome": rec["outcome"], "stack_z_err_mm": rec["stack_z_err_mm"], "stack_z_tol_mm": 1000 * M["stack_z_tol_m"],
+                         "grasp_offset_mm": rec["grasp_offset_mm"], "final_xy_m": [float(Tf[0, 3]), float(Tf[1, 3])],
+                         "final_yaw_deg": math.degrees(cube_yaw(Tf))}
         if rec["outcome"] == "SUCCESS":
             self._record_move(task, A, (ex, ey, eyaw), sup0, (float(Tf[0, 3]), float(Tf[1, 3]), float(cube_yaw(Tf))))
         # a cube that moved other cubes (finger contact) is reported, not hidden
@@ -599,6 +617,42 @@ class TaskRunner:
         if a.gui:
             P.show(P.grab(), [rec["outcome"] + " - %s, err %.1f mm" % (task.describe(self.names), perr)])
         return rec
+
+    # ------------------------------------------------------------------ structured numbers for the PDF calc sheet
+    def _calc_start(self, task, A, ests, src):
+        """Perception + calibration numbers of this task (all ESTIMATES; truth is only added for the error line)."""
+        P = self.P
+        e = ests.get(A)
+        ids = [i for m in [self.cube_set.get(A)] if m is not None for i in m.ids]
+        calc = {"version": 1, "cube": A, "cube_name": self.names.get(A, "-"), "action": task.action, "src_pick": src,
+                "K": np.asarray(P.K, float).tolist(), "dist": np.asarray(P.dist, float).ravel().tolist(),
+                "T_base_cam": np.asarray(P.T_base_cam, float).tolist(), "n_frames": M["n_frames"], "cube_tag_ids": ids,
+                "max_reproj_rms_px": float(DEFAULT_CFG["max_reproj_rms_px"]),
+                "perception": None, "target": None, "grasp": None, "place": None}
+        if e is not None:
+            Tb = np.eye(4)
+            Tb[:3, :3] = rz(e["yaw"])
+            Tb[:3, 3] = (e["x"], e["y"], e["z"])
+            calc["perception"] = {"valid_frames": int(e["valid"]), "tags_used": list(e["ids"]), "tags_by_frame": e.get("ids_f", []),
+                                  "rms_px": e.get("rms", []), "bad_frames": e.get("bad", []), "T_cam_cube": np.asarray(e["T_cc"], float).tolist(),
+                                  "est_base": {"x_m": e["x"], "y_m": e["y"], "z_m": e["z"], "yaw_deg": math.degrees(e["yaw"])}}
+        return calc
+
+    @staticmethod
+    def _calc_grasp(cands, res):
+        """Candidate table for the PDF: id, yaw, status, the five normalised scores, total (lower is better), winner."""
+        rows = []
+        for c in cands:
+            sc = c.score
+            feas = c.status != STATUS_REJECTED
+            rows.append({"id": c.candidate_id, "yaw_deg": math.degrees(c.grasp_yaw_rad), "faces": c.contact_faces,
+                         "reject": c.rejection_reason or ("" if feas else "rejected"), "total": float(sc.total) if feas else None,
+                         "norm": [float(v) for v in sc.normalised] if feas else [], "raw": [None if v is None else float(v) for v in sc.raw]})
+        sel = res.selected_id
+        w = next((c.score.weights for c in cands if c.status != STATUS_REJECTED and any(c.score.weights)), None)
+        names = next((c.score.names for c in cands), [])
+        return {"n_candidates": len(cands), "n_feasible": len(res.ranked), "selected_id": sel, "rows": rows,
+                "weights": [float(v) for v in w] if w else [], "names": list(names)}
 
     def _save(self, idx):
         P = self.P

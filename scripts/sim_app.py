@@ -24,6 +24,11 @@ XARM_APP_SCENARIO=<file> (scripted run: lines `cmd <text>`, `shot <name>`, `watc
 Talk (phase 3): chat + plan card (sim/ui_chat.py), ghost arm preview (sim/ghost.py), questions (sim/qa.py), failure words
 (sim/explain.py), undo stack (TaskRunner.undo_stack), beeps (sim/beep.py).
 Click to act + safety box (phase 4): sim/click_act.py (hit tests, menu, tasks), sim/safety.py (limits, refusals, speed cap).
+Results (phase 6): session event log (sim/session_log.py) -> PDF story + calculation sheets (sim/report_pages.py), live stats
+(sim/stats.py), scenarios with score (sim/missions.py, window sim/ui_results.py), clip / screenshot recorder (sim/recorder.py),
+session save / replay (results/sessions). Scenarios and replay run as a generator (self.driver) that types commands through the
+normal confirm flow; XARM_APP_REC_DIR / XARM_APP_SESSION_DIR redirect the output folders. Scenario hooks: self.start_mission("sort"),
+self.start_replay(path), self.save_session(), self.toggle_rec(), self.save_screenshots(), self.results.open(); `waitfor self.driver is None`.
 Learn (phase 5): walkthrough + missions (sim/tutorial.py state machines, sim/ui_learn.py overlay), smart hints (sim/hints.py, shown in
 the status bar while idle), calibration guide (sim/calib_wizard.py). The tour starts at launch when "show at start" is on; test runs
 skip it unless XARM_APP_TOUR=1. Scenario `set` helpers: self.tour_start(), self.tour_action("next"), self.tut_start(), self.hint_k = n.
@@ -70,7 +75,12 @@ from sim import tutorial as tut_mod  # noqa: E402
 from sim import ui_build  # noqa: E402
 from sim import ui_chat  # noqa: E402
 from sim import ui_layout as ul  # noqa: E402
+from sim import missions as missions_mod  # noqa: E402
+from sim import recorder as recorder_mod  # noqa: E402
+from sim import session_log as slog_mod  # noqa: E402
+from sim import stats as stats_mod  # noqa: E402
 from sim import ui_learn  # noqa: E402
+from sim import ui_results  # noqa: E402
 from sim import ui_scene  # noqa: E402
 from sim import ui_theme  # noqa: E402
 from sim import zones as zn  # noqa: E402
@@ -199,6 +209,14 @@ class App:
         self.health_q, self.health_ext = collections.deque(), {}
         self.health_msg, self.health_recheck_at, self.health_ok_since, self.health_touched, self.t_health = "", 0.0, None, False, 0.0
         self.report_msg, self.report_busy, self.report_path = "", False, None
+        self.slog = slog_mod.SessionLog()                  # append-only event log of this session (story page of the PDF, session files)
+        self.slog.add("session_start")
+        self.session_dir = os.environ.get("XARM_APP_SESSION_DIR") or slog_mod.SESSION_DIR
+        self.rec_dir = os.environ.get("XARM_APP_REC_DIR") or os.path.join(ROOT, "results", "recordings")
+        self.rec = recorder_mod.Recorder(self.rec_dir, fps=8, max_s=self.cfg["rec_max_s"])
+        self.results, self.stats_n = None, -1
+        self.driver, self.driver_paused, self.drv_label, self.drv_info, self.drv_frac, self.drv_abort = None, False, "", "", 0.0, ""
+        self.mission_cfg = missions_mod.load_config()
         self.session_stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         self.t_scene, self.t_key, self._estop_done, self.pb_front = 0.0, {}, False, False
         self.tour, self.tut, self.learn = tut_mod.Tour(), tut_mod.Tutorial(), None      # walkthrough / missions (phase 5)
@@ -385,7 +403,7 @@ class App:
             self.chat.tick()
         if self.learn is not None:
             self.learn.update(now)
-        self._val("t_report", self.report_msg)
+        self.update_results(now)
         vw, vh = dpg.get_viewport_client_width(), dpg.get_viewport_client_height()
         if (vw, vh, self.f, self.details_open) != self.layout_key:
             self.relayout(vw, vh)
@@ -544,7 +562,7 @@ class App:
             for i_ in range(1, 10):                       # menu items by number key (keyboard access to the click menu)
                 dpg.add_key_press_handler(getattr(dpg, "mvKey_%d" % i_), callback=self.on_key, user_data="d%d" % i_)
             for key, name in ((dpg.mvKey_Escape, "esc"), (dpg.mvKey_Return, "enter"), (dpg.mvKey_Y, "y"), (dpg.mvKey_N, "n"),
-                              (dpg.mvKey_R, "r"), (dpg.mvKey_Slash, "slash"), (dpg.mvKey_F1, "help"),
+                              (dpg.mvKey_R, "r"), (dpg.mvKey_P, "p"), (dpg.mvKey_Slash, "slash"), (dpg.mvKey_F1, "help"),
                               (dpg.mvKey_Right, "right"), (dpg.mvKey_Left, "left")):
                 dpg.add_key_press_handler(key, callback=self.on_key, user_data=name)
         vw, vh = (self.cfg["viewport"] if (self.cfg["viewport"] and not FORCED_VP and self.cfg["viewport"][0] <= SCR_W
@@ -559,6 +577,7 @@ class App:
         self.painter.show_limits = bool(self.cfg["show_limits"])
         self.draw_limits_3d()
         self.learn = ui_learn.Learn(self, dpg)
+        self.results = ui_results.Results(self, dpg)
         self.relayout(dpg.get_viewport_client_width(), dpg.get_viewport_client_height())
         dpg.configure_item("health_win", show=True)
         if self.tour_wanted():
@@ -618,13 +637,14 @@ class App:
         self.last_msg = ("Start layout saved. Reset all cubes returns here.", GREEN)
         self.tee("[layout] start layout saved")
 
-    def queue_reset(self, numbers=None):
+    def queue_reset(self, numbers=None, source="button"):
         """Reset all cubes (or just `numbers`) to their start spots through the normal task queue."""
+        self.log_command("Reset all cubes" if not numbers else "Reset " + ", ".join(self.names[n] for n in numbers), source)
         tasks = ([cmd_mod.Task("reset", n, text="Reset button") for n in numbers] if numbers
                  else [cmd_mod.Task("reset", text="Reset button")])
         self.show_parse(cmd_mod.ParseResult(tasks=tasks, echo="; ".join("%d) %s" % (i + 1, t.describe(self.names))
                                                                         for i, t in enumerate(tasks))))
-        self.queue_tasks(tasks, "Reset button", "button")
+        self.queue_tasks(tasks, "Reset button", source)
 
     def cube_back_to_start(self, n):
         """One cube back to its start spot (used by the click menu in a later phase)."""
@@ -702,6 +722,7 @@ class App:
         self.painter.paint_refused([(r.point[0], r.point[1], r.role) for r in refs])
         self.say("I cannot do that. %s" % refs[0].text.split(":", 1)[-1].strip())
         self.tee("[safety] refused %d step(s): %s" % (len(refs), "; ".join(r.text for r in refs)))
+        self.slog.add("cancel", reason="Refused: outside the safety box (%s)" % "; ".join(r.text for r in refs)[:160])
         self.last_msg = ("Can't do that: outside the safety box. The chat says how to fix it.", RED)
         self.click_sel = None
         self.cam_dirty = True
@@ -824,6 +845,8 @@ class App:
         if self.unsafe(res.tasks):
             return
         prop = intent_mod.Proposal(res.tasks, res.echo, "Here is my plan. Shall I do it?", "click", [], True)
+        self.log_command("(clicked the %s cube) %s" % (self.names[n], label or text), "click")
+        self.slog.add("understood", text=text, by="click", echo=res.echo, errors=[], say="")
         self.tee("[click] %r -> %s" % (text, prop.echo))
         self.show_proposal(prop, text, "click")
         self.click_sel = n
@@ -851,6 +874,15 @@ class App:
 
     def on_3d(self):
         self.ui_req.append(("3d",))
+
+    def on_scn(self):
+        self.ui_req.append(("scn",))
+
+    def on_shot(self):
+        self.ui_req.append(("shot",))
+
+    def on_rec(self):
+        self.ui_req.append(("rec",))
 
     # ------------------------------------------------------------ learn: walkthrough, missions, calibration guide (phase 5)
     def on_tour_btn(self, sender, app_data, user_data):
@@ -1068,6 +1100,8 @@ class App:
             self.req.append(("card", "retry" if k == "y" else "skip"))
         elif k == "r":
             self.req.append("reset")
+        elif k == "p" and self.driver is not None:                   # pause / continue a scenario or replay
+            self.driver_paused = not self.driver_paused
 
     def drain_ui(self):
         while self.ui_req:
@@ -1080,7 +1114,31 @@ class App:
                     self.save_cfg()
                     self.layout_key = None
             elif r[0] == "note":
-                self.chat_say("robot", r[1], "amber")
+                self.chat_say("robot", r[1], r[2] if len(r) > 2 else "amber")
+            elif r[0] == "scn":
+                if self.driver is not None:
+                    self.driver_paused = not self.driver_paused
+                else:
+                    self.results.open()
+            elif r[0] == "mission":
+                self.start_mission(r[1])
+            elif r[0] == "autoconfirm":
+                self.cfg["auto_confirm_demo"] = bool(r[1])
+                self.save_cfg()
+            elif r[0] == "pause":
+                self.driver_paused = not self.driver_paused and self.driver is not None
+            elif r[0] == "drv_cancel":
+                self.drv_cancel("Scenario cancelled.")
+            elif r[0] == "save_session":
+                self.save_session()
+            elif r[0] == "replay":
+                p = self.results.chosen_path()
+                if p:
+                    self.start_replay(p)
+            elif r[0] == "rec":
+                self.toggle_rec()
+            elif r[0] == "shot":
+                self.save_screenshots()
             elif r[0] == "contrast":
                 self.cfg["high_contrast"] = not self.cfg["high_contrast"]
                 self.pal = ui_theme.palette(self.cfg["high_contrast"])
@@ -1159,6 +1217,8 @@ class App:
             self.set_status("Ready")
         self.last_msg = (("Stopped. Queue cleared, belt and auto modes off. Ready." if auto else "Stopped. Queue cleared. Ready."), AMBER)
         self.chat_say("robot", self.last_msg[0], "amber")
+        self.slog.add("stop", where="idle")
+        self.drv_cancel("Scenario stopped by STOP NOW.")
         self.tee("[stop] STOP NOW (idle): queue cleared")
 
     def after_estop(self):
@@ -1194,6 +1254,8 @@ class App:
         self.run_card = None
         self.chat_say("robot", "Stopped. The arm halted where it was, the queue is cleared and the belt and auto modes are off.", "amber")
         self.tee("[stop] STOP NOW: motion aborted, queue cleared")
+        self.slog.add("stop", where="moving")
+        self.drv_cancel("Scenario stopped by STOP NOW.")
         self.test_result = "STOPPED"
 
     # ------------------------------------------------------------ banner / chips / scene
@@ -1217,6 +1279,9 @@ class App:
         if self.pending is not None:
             return ("Please answer: " + self.pending[0].question.replace("Did you mean: ", "") + "   (Y / N)", AMBER, 0.0,
                     "waiting for you")
+        if self.driver is not None:
+            return (("Paused: " if self.driver_paused else "") + self.drv_label), (AMBER if self.driver_paused else ACCENT), self.drv_frac, \
+                self.drv_info
         if self.last_msg is not None:
             return self.last_msg[0], self.last_msg[1], (1.0 if self.last_msg[1] == GREEN else 0.0), ""
         if not self.calibrated():
@@ -1425,34 +1490,360 @@ class App:
             self.tee("[health] %s -> %s" % (f, msg))
         threading.Thread(target=work, daemon=True).start()
 
-    # ------------------------------------------------------------ PDF report
+    # ------------------------------------------------------------ session log, stats, PDF report (phase 6)
+    def log_command(self, text, source):
+        """One 'command' event (what was said / typed / clicked). The first one also snapshots the scene (replay starts from it)."""
+        if self.slog.scene0 is None:
+            self.slog.scene0 = self.scene_snapshot()
+        self.slog.add("command", text=text, source=source)
+
+    def scene_snapshot(self):
+        b = self.belt
+        return {"cubes": {str(n): [c["x"], c["y"], c["yaw"], bool(c["on"])] for n, c in self.cs.items()},
+                "belt": {"speed_cm_s": 100.0 * b.speed if b is not None else 0.0, "running": bool(b is not None and b.running)}}
+
+    def apply_scene(self, sc):
+        """Put the cubes (and the belt speed) where a saved session started."""
+        for k, v in (sc.get("cubes") or {}).items():
+            try:
+                n = int(k)
+                x, y, yaw, on = v
+            except (TypeError, ValueError):
+                continue
+            if n not in self.cs:
+                continue
+            self.set_cube_state(n, x / 1000.0, y / 1000.0, yaw)
+            if bool(on) != self.cs[n]["on"]:
+                self.req.append(("toggle", n, bool(on)))
+        bs = sc.get("belt") or {}
+        if self.belt is not None and isinstance(bs.get("speed_cm_s"), (int, float)):
+            self.belt.set_speed(max(0.0, min(6.0, float(bs["speed_cm_s"]))) / 100.0)
+            dpg.set_value("sl_belt", 100.0 * self.belt.speed)
+            self.belt.running = bool(bs.get("running"))
+
+    def session_snapshot(self):
+        """Plain-data copy of everything the PDF needs (taken on the main thread, used by the report thread)."""
+        recs = slog_mod.clean(list(self.R.records))
+        return {"events": list(self.slog.events), "records": recs, "catches": slog_mod.clean(list(self.R.belt.catches)),
+                "stats": stats_mod.summarize(self.R.records), "started": self.slog.started}
+
+    def update_results(self, now):
+        """Stats strip, scenario / record button labels, results window (cheap, cached)."""
+        if self.results is not None:
+            self.results.update(now)
+        n = len(self.R.records)
+        if n != self.stats_n:
+            self.stats_n = n
+            st = stats_mod.summarize(self.R.records)
+            self._val("t_stats", stats_mod.format_short(st))
+            self._val("t_stats_tip", stats_mod.format_lines(st))
+            self._val("i_stats", stats_mod.format_lines(st))
+        if self.driver is not None:
+            self._cfg("b_scn", label="Continue" if self.driver_paused else "Pause scenario")
+        else:
+            self._cfg("b_scn", label="Scenarios")
+        if self.rec.active:
+            if self.rec.expired():
+                self.stop_rec(auto=True)
+            elif self.rec.due():
+                self.rec.add(recorder_mod.compose(self.grab_3d(640), self.grab_cam(), "t=%.0f s" % self.w.sim_t))
+        if self.rec.active:
+            e = int(self.rec.elapsed)
+            self._cfg("b_rec", label="Stop  %d:%02d" % (e // 60, e % 60))
+            if self._ui_cache.get(("t", "b_rec")) != "stop":
+                self._ui_cache[("t", "b_rec")] = "stop"
+                dpg.bind_item_theme("b_rec", self.th["stop"])
+        elif self._ui_cache.get(("t", "b_rec")) == "stop":
+            self._ui_cache[("t", "b_rec")] = "ghost"
+            self._cfg("b_rec", label="Record")
+            dpg.bind_item_theme("b_rec", 0)
+
+    # ---- PDF report
     def on_report(self):
         if self.report_busy:
             return
         self.report_busy = True
         self.report_msg = "Making the report ..."
-        threading.Thread(target=self.report_worker, daemon=True).start()
+        self.ui_req.append(("note", "Making the PDF report ... (about a minute for a long session)", "muted"))
+        snap = self.session_snapshot()
+        threading.Thread(target=self.report_worker, args=(snap,), daemon=True).start()
 
-    def report_worker(self):
+    def report_worker(self, snap=None):
         try:
             from sim.report_pdf import build_report
+            snap = snap or self.session_snapshot()
             logs = sorted(glob.glob(os.path.join(ROOT, "results", "kin_logs", "*.txt")))
             logs = [p for p in logs if os.path.basename(p)[:15] >= self.session_stamp]
-            if not logs:
+            n_cmd = sum(1 for e in snap["events"] if e.get("kind") == "command")
+            if not logs and not n_cmd:
                 self.report_msg = "No runs yet. Run a task first, then make the report."
+                self.ui_req.append(("note", self.report_msg, "amber"))
                 return
-            self.report_msg = "Making the report from %d run(s) ..." % len(logs)
-            path = build_report(logs, os.path.join(ROOT, "results", "reports"))
+            self.report_msg = "Making the report from %d command(s), %d run log(s) ..." % (n_cmd, len(logs))
+            path = build_report(logs, os.path.join(ROOT, "results", "reports"), session=snap)
             self.report_msg = "Report saved: " + os.path.basename(path)
             self.report_path = path
+            self.slog.add("report", text=os.path.basename(path))
             self.tee("[report] " + path)
+            self.ui_req.append(("note", "PDF report saved (results/reports/%s). Opening it now." % os.path.basename(path), "green"))
             if not self.test:
                 os.startfile(path)
         except Exception as e:                                   # noqa: BLE001
             self.report_msg = "Report failed: %s" % str(e)[:60]
+            self.ui_req.append(("note", "The PDF report failed: %s" % str(e)[:100], "red"))
             self.tee("[report] ERROR %s: %s" % (type(e).__name__, e))
+            self.tee(traceback.format_exc().splitlines()[-2][:150])
         finally:
             self.report_busy = False
+
+    # ---- session save
+    def save_session(self):
+        path = slog_mod.session_path(folder=self.session_dir)
+        out = slog_mod.save_session(path, self.slog, self.R.records, self.R.belt.catches, stats_mod.summarize(self.R.records))
+        if out is None:
+            msg, role = "Could not save the session (disk error).", "red"
+        else:
+            n = len(slog_mod.replay_items(self.slog.events))
+            msg, role = "Session saved: results/sessions/%s  (%d command%s to replay)." % (os.path.basename(out), n, "" if n == 1 else "s"), "green"
+            self.tee("[session] saved " + out)
+        self.chat_say("robot", msg, role)
+        if self.results is not None:
+            self.results.refresh_files()
+            dpg.set_value("s_ses_status", os.path.basename(out) if out else "failed")
+
+    # ---- scenarios + replay: a generator (self.driver) that types commands through the normal confirm flow
+    def drv_status_text(self):
+        if self.driver is None:
+            return ""
+        return ("PAUSED  -  " if self.driver_paused else "") + self.drv_info
+
+    def drv_start(self, gen, label):
+        self.driver, self.driver_paused, self.drv_label, self.drv_info, self.drv_frac, self.drv_abort = gen, False, label, "starting", 0.0, ""
+
+    def drv_cancel(self, why="Cancelled."):
+        if self.driver is None:
+            return
+        try:
+            self.driver.close()
+        except Exception:                                      # noqa: BLE001
+            pass
+        self.driver, self.driver_paused = None, False
+        self.last_msg = (why, AMBER)
+        self.chat_say("robot", why, "amber")
+        self.slog.add("mission_end", text=why)
+
+    def tick_driver(self):
+        try:
+            next(self.driver)
+        except StopIteration:
+            self.driver, self.driver_paused = None, False
+        except (sd.UserStop, pb.error, EmergencyStop):
+            raise
+        except Exception as e:                                  # noqa: BLE001
+            self.tee("[driver] ERROR %s: %s" % (type(e).__name__, e))
+            self.tee(traceback.format_exc())
+            self.driver, self.driver_paused = None, False
+            self.chat_say("robot", "The scenario stopped because of an error: %s" % str(e)[:100], "red")
+            self.slog.add("error", text="driver: %s: %s" % (type(e).__name__, e))
+
+    def drv_wait(self, card_ok=False):
+        while not self.scn_settled(card_ok):
+            yield
+
+    def replay_proposal(self, it):
+        """A saved run -> chat message + plan card (same checks as a click: names, zones, scene, safety box)."""
+        tasks = [slog_mod.task_from_dict(t) for t in it["tasks"]]
+        text = it.get("text") or "; ".join(t.describe(self.names) for t in tasks)
+        self.log_command(text, "replay")
+        self.chat_say("you", text + "   (replay)")
+        if any(t.action in cmd_mod.INTERNAL_ACTIONS for t in tasks):          # undo moves are made by the app, not parsed
+            echo = "; ".join("%d) %s" % (i + 1, self.task_row(t, self.names)) for i, t in enumerate(tasks))
+            errors, final = [], tasks
+        else:
+            res = cmd_mod.finalize(list(tasks), self.names, tuple(self.R.zone_numbers), set(self.R.in_scene()))
+            errors, final, echo = res.errors, res.tasks, res.echo
+        if errors:
+            for e in errors:
+                self.chat_say("robot", "Replay step skipped: " + e, "red")
+            self.slog.add("cancel", reason="; ".join(errors)[:160])
+            return
+        if self.unsafe(final):
+            return
+        self.slog.add("understood", text=text, by="replay", echo=echo, errors=[], say="")
+        self.show_proposal(intent_mod.Proposal(final, echo, "Replay: here is the plan. Shall I do it?", "replay", [], True), text, "replay")
+
+    def drv_commands(self, items, auto, label):
+        """Feed items [{type: cmd|run|ask, text, tasks}] one by one. auto: press Yes by itself after the ghost arm played; else wait for
+        the user's Yes / No. A No or a refusal ends the run (self.drv_abort says why). Pause is honoured between steps."""
+        n = len(items)
+        for k, it in enumerate(items, 1):
+            while self.driver_paused:
+                yield
+            self.drv_frac = (k - 1) / max(1, n)
+            self.drv_info = "step %d of %d" % (k, n)
+            yield from self.drv_wait()
+            i0 = len(self.slog)
+            if it["type"] == "run":
+                self.replay_proposal(it)
+            elif it["type"] == "ask":
+                self.submit_command(it["text"], "replay")
+            else:
+                self.submit_command(it["text"], "mission")
+            yield
+            yield from self.drv_wait(card_ok=True)
+            if self.pending is not None:
+                if auto:
+                    t_end = time.perf_counter() + 1.6                      # let the ghost arm play a moment, as in a demo
+                    while time.perf_counter() < t_end or self.driver_paused:
+                        yield
+                    if self.pending is not None:
+                        self.confirm_pending(auto=True)
+                else:
+                    self.drv_info = "step %d of %d  -  answer the plan card (Yes / No)" % (k, n)
+                    while self.pending is not None:
+                        yield
+            yield
+            yield from self.drv_wait()
+            cancels = [e for e in self.slog.events[i0:] if e["kind"] == "cancel"]
+            if cancels:
+                self.drv_abort = "Stopped at step %d: %s" % (k, str(cancels[-1].get("reason", "not run")).rstrip("."))
+                return
+            bad = [e for e in self.slog.events[i0:] if e["kind"] == "understood" and e.get("errors")]
+            if bad:
+                self.drv_abort = "Stopped at step %d: %s" % (k, "; ".join(map(str, bad[-1]["errors"]))[:120])
+                return
+        self.drv_frac = 1.0
+
+    def start_mission(self, mid):
+        if self.driver is not None or self.busy or not self.calibrated() or self.calib["state"] == "running" or mid not in missions_mod.MISSIONS:
+            return False
+        self.clear_pending()
+        self.drop_fail_card()
+        dpg.configure_item("scn_win", show=False)
+        self.drv_start(self.mission_gen(mid), missions_mod.MISSIONS[mid].title)
+        return True
+
+    def mission_gen(self, mid):
+        m = missions_mod.MISSIONS[mid]
+        auto = bool(self.cfg["auto_confirm_demo"])
+        self.slog.add("mission_start", text="Scenario: %s" % m.title, mid=mid, auto=auto)
+        self.chat_say("robot", "Scenario '%s': %s I set the cubes up first." % (m.title, m.blurb), "accent")
+        self.drv_info = "setting up the cubes"
+        for n in self.names:
+            if not self.cs[n]["on"]:
+                self.req.append(("toggle", n, True))
+        yield from self.drv_wait()
+        if self.belt is not None:
+            self.belt.running = False
+        self.ctl.stop_all()
+        self.queue_reset(source="mission")
+        yield
+        yield from self.drv_wait()
+        rec0 = len(self.R.records)
+        yield from self.drv_commands([{"type": "cmd", "text": t} for t in m.commands], auto, m.title)
+        if self.drv_abort:
+            self.chat_say("robot", self.drv_abort + " No score for this run.", "amber")
+            self.slog.add("mission_end", text=m.title + ": " + self.drv_abort)
+            self.last_msg = (self.drv_abort, AMBER)
+            return
+        res = missions_mod.evaluate(m, list(self.R.records[rec0:]), self.mission_cfg)
+        prev = dict(self.cfg["mission_best"].get(mid) or {}) or None
+        new_best = missions_mod.update_best(self.cfg["mission_best"], mid, res)
+        if new_best:
+            self.save_cfg()
+        lines = missions_mod.card_lines(res, new_best, prev)
+        self.results.set_result(lines)
+        self.results.set_best(mid)
+        for i, ln in enumerate(lines):
+            self.chat_say("robot", ln, ("green" if res["ok"] == res["total"] else "amber") if i == 0 else "soft")
+        self.slog.add("mission_end", text="%s: %d points" % (m.title, res["score"]), mid=mid, score=res["score"], ok=res["ok"], total=res["total"],
+                      time_s=round(res["time_s"], 1), new_best=new_best)
+        self.last_msg = (lines[0], GREEN if res["ok"] == res["total"] else AMBER)
+        self.results.open()
+
+    def start_replay(self, path):
+        try:
+            d = slog_mod.load_session(path)
+        except ValueError as e:
+            self.chat_say("robot", "Cannot replay: %s" % e, "red")
+            return False
+        if self.driver is not None or self.busy or not self.calibrated() or not d["commands"]:
+            if not d["commands"]:
+                self.chat_say("robot", "That session has no commands to replay.", "amber")
+            return False
+        self.clear_pending()
+        self.drop_fail_card()
+        dpg.configure_item("scn_win", show=False)
+        self.drv_start(self.replay_gen(d, os.path.basename(path)), "Replay")
+        return True
+
+    def replay_gen(self, d, name):
+        auto = bool(self.cfg["auto_confirm_demo"])
+        self.slog.add("replay", text="Replay of %s: %d command%s" % (name, len(d["commands"]), "" if len(d["commands"]) == 1 else "s"))
+        self.chat_say("robot", "Replaying %s (%d commands). Same plan cards as before%s." % (
+            name, len(d["commands"]), ", answered for you" if auto else ": you answer them"), "accent")
+        if d.get("scene0"):
+            self.drv_info = "putting the cubes where the session started"
+            self.apply_scene(d["scene0"])
+            for _ in range(30):
+                yield
+            yield from self.drv_wait()
+        yield from self.drv_commands(d["commands"], auto, "Replay")
+        msg = self.drv_abort or "Replay finished."
+        self.chat_say("robot", msg, "amber" if self.drv_abort else "green")
+        self.slog.add("replay", text=msg)
+        self.last_msg = (msg, AMBER if self.drv_abort else GREEN)
+
+    # ---- screenshots + clips
+    def grab_3d(self, width=None):
+        """3D window picture (BGR) from the debug camera; width: scale down to this width (clips)."""
+        try:
+            wd, ht, view, proj = self.w.p.getDebugVisualizerCamera()[:4]
+            if width:
+                ht, wd = max(2, int(width * ht / wd)), int(width)
+            img = self.w.p.getCameraImage(wd, ht, view, proj, renderer=pb.ER_BULLET_HARDWARE_OPENGL, shadow=1)[2]
+            return cv2.cvtColor(np.asarray(img, np.uint8).reshape(ht, wd, 4)[:, :, :3], cv2.COLOR_RGB2BGR)
+        except Exception:                                      # noqa: BLE001  (window closed / no GL: the clip just shows 'no image')
+            return None
+
+    def grab_cam(self):
+        return np.ascontiguousarray((self.cam_view[:, :, :3][:, :, ::-1] * 255.0).astype(np.uint8))
+
+    def save_screenshots(self):
+        """Three PNGs in results/recordings: the app window, the 3D view and the camera view."""
+        os.makedirs(self.rec_dir, exist_ok=True)
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        base = os.path.join(self.rec_dir, "shot_" + stamp)
+        dpg.output_frame_buffer(file=base + "_app.png")
+        img = self.grab_3d()
+        if img is not None:
+            cv2.imwrite(base + "_3d.png", img)
+        cv2.imwrite(base + "_camera.png", cv2.resize(self.grab_cam(), (2 * CAM_W, 2 * CAM_H), interpolation=cv2.INTER_CUBIC))
+        self.slog.add("screenshot", text="shot_" + stamp)
+        self.chat_say("robot", "Screenshots saved: results/recordings/shot_%s_app / _3d / _camera.png" % stamp, "green")
+        self.tee("[shot] saved " + base)
+        return base
+
+    def toggle_rec(self):
+        if self.rec.active:
+            return self.stop_rec()
+        self.rec.max_s = float(self.cfg["rec_max_s"])
+        path = self.rec.start("clip")
+        self.slog.add("record", text="started")
+        self.chat_say("robot", "Recording the 3D view and the camera (up to %d s). Press Stop to finish." % self.cfg["rec_max_s"], "accent")
+        self.tee("[rec] started " + path)
+
+    def stop_rec(self, auto=False):
+        n = self.rec.n
+        path = self.rec.stop()
+        self.slog.add("record", text="stopped")
+        if path:
+            self.chat_say("robot", "%s: results/recordings/%s  (%d frames)" % ("Recording stopped by itself (time limit)" if auto else "Clip saved",
+                                                                               os.path.basename(path), n), "green")
+            self.tee("[rec] saved %s (%d frames)" % (path, n))
+        else:
+            self.chat_say("robot", "The clip is empty, nothing saved." + ((" " + self.rec.error) if self.rec.error else ""), "amber")
+        return path
 
     def set_status(self, st):
         self.status = st
@@ -1892,8 +2283,11 @@ class App:
         self.step_n, self.run_t0 = 0, time.perf_counter()
         self.t_render = self.t_live_cost = 0.0
         rec = None
+        ptask = cmd_mod.Task("place", n, zone=zone, text="Pick & Place")
+        self.log_command("Pick & Place: %s to zone %d" % (self.names[n], zone), "button")
+        self.slog.add("run_start", text="Pick & Place", source="button", tasks=[self.task_rows[0][0]], tasks_data=[slog_mod.task_to_dict(ptask)])
         try:
-            rec = self.R.run_task(cmd_mod.Task("place", n, zone=zone, text="Pick & Place"), self.k, "Pick & Place button")
+            rec = self.R.run_task(ptask, self.k, "Pick & Place button")
         except (sd.UserStop, pb.error):
             self.P.phase = "idle"
             dpg.set_value("k_phase", "idle")
@@ -1917,6 +2311,9 @@ class App:
         self.last_msg = (("Done - %s placed in zone %d (%.1f mm error)" % (self.names[n], zone, rec["place_err_mm"]) if ok and rec.get("place_err_mm") not in ("", None)
                           else ("Done - pick and place OK" if ok else "Failed - %s. Open Details > Log to see why." % (rec.get("outcome", "error") if rec else "error"))),
                          GREEN if ok else RED)
+        self.slog.add("task", idx=1, text=self.task_rows[0][0], outcome=rec["outcome"] if rec else "ERROR", detail=(rec or {}).get("detail", ""),
+                      place_err_mm=(rec or {}).get("place_err_mm"), cycle_s=(rec or {}).get("cycle_s"), action="place")
+        self.slog.add("run_done", ok=ok, n_ok=int(ok), n_total=1, dt_s=round(dt, 1))
         self.test_result = rec["outcome"] if rec else "ERROR"
 
     # ------------------------------------------------------------ commands (text now, voice later)
@@ -2005,13 +2402,15 @@ class App:
         e = explain_mod.explain(rec.get("outcome"), rec.get("detail"), self.names.get(t.cube, ""))
         return "Step %d (%s) failed. %s" % (i + 1, t.describe(self.names), e.text())
 
-    def answer_question(self, it):
+    def answer_question(self, it, said=""):
         """Questions never move the arm. explain / undo need app state, the rest is sim/qa.py."""
         self.tee("[question] %s" % it.kind)
         if it.kind == "undo":
+            self.log_command(said or "undo", "text")
             return self.start_undo()
         text = self.explain_last() if it.kind == "explain" else qa_mod.answer(it, self.qa_snapshot())
         self.reply(text)
+        self.slog.add("question", text=said, qkind=it.kind, answer=text)
 
     def start_undo(self):
         t = self.R.undo_task()
@@ -2019,6 +2418,7 @@ class App:
             return self.reply("There is nothing to undo yet.")
         desc = t.describe(self.names)
         prop = intent_mod.Proposal([t], "1) " + desc, "Undo the last move?", "undo", [], True)
+        self.slog.add("understood", text="undo", by="rules", echo=prop.echo, errors=[], say="")
         self.show_proposal(prop, "undo", "text")
 
     # ------------------------------------------------------------ commands: understand -> plan card (+ ghost) -> run
@@ -2045,8 +2445,9 @@ class App:
             if it is not None and it.kind != "undo":                # a question does not replace the plan
                 self.chat_say("you", text)
                 dpg.set_value("cmd_in", "")
-                self.answer_question(it)
+                self.answer_question(it, text)
                 return True
+            self.slog.add("cancel", reason="replaced by a new command")
             self.clear_pending()                                  # a new / corrected command replaces the old proposal
         if not text:
             return False
@@ -2055,8 +2456,9 @@ class App:
         self.drop_fail_card()
         it = qa_mod.classify(text, self.names)
         if it is not None:
-            self.answer_question(it)
+            self.answer_question(it, text)
             return True
+        self.log_command(text, source)
         self.thinking += 1
         ctx = self.intent_context()
 
@@ -2076,6 +2478,7 @@ class App:
             self.tee("[command/%s] %r -> %s [%s]%s%s" % (
                 source, text, prop.echo or "-", prop.source, ("  SAY: " + prop.say) if prop.say else "",
                 ("  ERRORS: " + "; ".join(prop.errors)) if prop.errors else ""))
+            self.slog.add("understood", text=text, by=prop.source, echo=prop.echo, errors=prop.errors, say=prop.say)
             if prop.raw is not None:
                 self.tee("[ai] raw %s" % prop.raw)
             if self.thinking > 0:
@@ -2107,6 +2510,7 @@ class App:
         self.tut_event("proposal", actions=[t.action for t in prop.tasks])
         tag = {"ollama": "  [AI guess]", "fuzzy": "  [spelling fix]"}.get(prop.source, "")
         rows = [self.task_row(t, self.names) for t in prop.tasks]
+        self.slog.add("proposal", question=prop.question, rows=rows, by=prop.source)
         self.card = self.chat.confirm_card(prop.question + tag, rows)
         self.card_keep = [True] * len(rows)
         self.say(prop.question)
@@ -2125,10 +2529,11 @@ class App:
         self.replan = False
 
     def cancel_pending(self, msg="OK, cancelled."):
+        self.slog.add("cancel", reason=msg)
         self.clear_pending()
         self.reply(msg)
 
-    def confirm_pending(self):
+    def confirm_pending(self, auto=False):
         prop, text, source = self.pending
         keep = list(self.card_keep) if len(self.card_keep) == len(prop.tasks) else [True] * len(prop.tasks)
         tasks = [t for t, k in zip(prop.tasks, keep) if k]
@@ -2142,6 +2547,7 @@ class App:
                 return
             tasks = res.tasks
         keep_sel = self.click_sel
+        self.slog.add("confirm", kept=len(tasks), total=len(prop.tasks), auto=auto)
         self.clear_pending()
         self.click_sel = keep_sel
         self.tut_event("confirmed")
@@ -2420,6 +2826,9 @@ class App:
         self.last_fail = None
         dpg.configure_item("b_stop", enabled=True)
         self.step_n, self.run_t0 = 0, time.perf_counter()
+        if source in ("auto", "retry"):                          # no typed command behind these two: give the story its own entry
+            self.log_command(("Auto-catch / auto-feed: " if source == "auto" else "Retry: ") + (text or tasks[0].describe(self.names)), source)
+        self.slog.add("run_start", text=text, source=source, tasks=[r[0] for r in self.task_rows], tasks_data=[slog_mod.task_to_dict(t) for t in tasks])
 
         def on_status(i, state, rec):
             if 1 <= i <= len(self.task_rows):
@@ -2432,6 +2841,11 @@ class App:
                 if state == "queued":
                     pass
                 self.refresh_tasks()
+            if state in ("done", "failed", "skipped"):
+                rr = rec or {}
+                self.slog.add("task", idx=i, text=self.task_rows[i - 1][0] if 1 <= i <= len(self.task_rows) else "",
+                              outcome=rr.get("outcome", "SKIPPED"), detail=rr.get("detail", ""), place_err_mm=rr.get("place_err_mm"),
+                              cycle_s=rr.get("cycle_s"), action=rr.get("action", tasks[i - 1].action if 1 <= i <= len(tasks) else ""))
             if rec is not None and state in ("done", "failed"):
                 self.show_result(rec)
             if state in ("done", "failed") and 1 <= i <= len(tasks):
@@ -2449,6 +2863,7 @@ class App:
         except Exception as e:
             self.tee("[command] ERROR %s: %s" % (type(e).__name__, e))
             self.tee(traceback.format_exc().splitlines()[-2][:150])
+            self.slog.add("error", text="%s: %s" % (type(e).__name__, e))
             try:
                 self.w.detach_cube()
             except Exception:
@@ -2471,6 +2886,7 @@ class App:
         self.tee("[command] done: %d/%d tasks SUCCESS (%.1f s)" % (
             sum(r.get("outcome") == "SUCCESS" for r in recs), len(tasks), time.perf_counter() - self.run_t0))
         self.run_card = None
+        self.slog.add("run_done", ok=ok, n_ok=n_ok, n_total=len(tasks), dt_s=round(dt_cmd, 1))
         self.tut_event("run_done", ok=ok)
         self.finish_command(tasks, recs, text, source, ok, n_ok, dt_cmd)
         self.set_busy(False)
@@ -2597,7 +3013,7 @@ class App:
             self.take_shots("02_confirm")
             if self.autoconfirm:
                 self.tee("[test] XARM_APP_AUTOCONFIRM: confirming")
-                self.confirm_pending()
+                self.confirm_pending(auto=True)
         if os.environ.get("XARM_APP_SCENARIO"):
             return self.scenario_tick(now)
         cmd_text = os.environ.get("XARM_APP_COMMAND") or (os.environ.get("XARM_APP_TEST_VOICE") and "voice")
@@ -2846,6 +3262,8 @@ class App:
                         self.cam_ms = 0.8 * self.cam_ms + 0.2 * 1000 * (time.perf_counter() - tg)
                         self.prof["preview"] += time.perf_counter() - tg
                         self.prof["n_preview"] += 1
+                if self.driver is not None and not self.busy:
+                    self.tick_driver()
                 if self.test:
                     self.test_tick(now)
                     if self.test_result == "NOPARSE":

@@ -1,0 +1,1002 @@
+{
+ "version": 1,
+ "app": "XarmAI simulation (SIMULATION ONLY)",
+ "started": "2026-11-14T04:22:57",
+ "saved": "2026-11-14T04:24:00",
+ "scene0": {
+  "cubes": {
+   "1": [
+    375.0,
+    50.0,
+    0.0,
+    true
+   ],
+   "2": [
+    300.0,
+    -30.0,
+    0.0,
+    true
+   ],
+   "3": [
+    450.0,
+    130.0,
+    0.0,
+    true
+   ]
+  },
+  "belt": {
+   "speed_cm_s": 3.0,
+   "running": false
+  }
+ },
+ "commands": [
+  {
+   "type": "run",
+   "text": "Reset button",
+   "tasks": [
+    {
+     "action": "reset",
+     "cube": null,
+     "zone": null,
+     "onto": null,
+     "text": "Reset button",
+     "value": null,
+     "pose": null,
+     "undo": false
+    }
+   ],
+   "source": "mission"
+  },
+  {
+   "type": "run",
+   "text": "stack green on blue",
+   "tasks": [
+    {
+     "action": "stack",
+     "cube": 2,
+     "zone": null,
+     "onto": 3,
+     "text": "stack green on blue",
+     "value": null,
+     "pose": null,
+     "undo": false
+    }
+   ],
+   "source": "mission"
+  },
+  {
+   "type": "run",
+   "text": "stack red on green",
+   "tasks": [
+    {
+     "action": "stack",
+     "cube": 1,
+     "zone": null,
+     "onto": 2,
+     "text": "stack red on green",
+     "value": null,
+     "pose": null,
+     "undo": false
+    }
+   ],
+   "source": "mission"
+  }
+ ],
+ "events": [
+  {
+   "i": 0,
+   "t": "2026-11-14T04:22:57.545",
+   "dt": 0.0,
+   "kind": "session_start"
+  },
+  {
+   "i": 1,
+   "t": "2026-11-14T04:23:02.743",
+   "dt": 5.198,
+   "kind": "record",
+   "text": "started"
+  },
+  {
+   "i": 2,
+   "t": "2026-11-14T04:23:02.815",
+   "dt": 5.27,
+   "kind": "mission_start",
+   "text": "Scenario: Build a tower",
+   "mid": "tower",
+   "auto": true
+  },
+  {
+   "i": 3,
+   "t": "2026-11-14T04:23:02.815",
+   "dt": 5.27,
+   "kind": "command",
+   "text": "Reset all cubes",
+   "source": "mission"
+  },
+  {
+   "i": 4,
+   "t": "2026-11-14T04:23:02.832",
+   "dt": 5.287,
+   "kind": "run_start",
+   "text": "Reset button",
+   "source": "mission",
+   "tasks": [
+    "reset all cubes to their start spots"
+   ],
+   "tasks_data": [
+    {
+     "action": "reset",
+     "cube": null,
+     "zone": null,
+     "onto": null,
+     "text": "Reset button",
+     "value": null,
+     "pose": null,
+     "undo": false
+    }
+   ]
+  },
+  {
+   "i": 5,
+   "t": "2026-11-14T04:23:02.843",
+   "dt": 5.298,
+   "kind": "task",
+   "idx": 1,
+   "text": "reset all cubes to their start spots",
+   "outcome": "SUCCESS",
+   "detail": "reset red, green, blue to start spots",
+   "place_err_mm": "",
+   "cycle_s": 0.0,
+   "action": "reset"
+  },
+  {
+   "i": 6,
+   "t": "2026-11-14T04:23:02.846",
+   "dt": 5.301,
+   "kind": "run_done",
+   "ok": true,
+   "n_ok": 1,
+   "n_total": 1,
+   "dt_s": 0.0
+  },
+  {
+   "i": 7,
+   "t": "2026-11-14T04:23:02.901",
+   "dt": 5.357,
+   "kind": "command",
+   "text": "stack green on blue",
+   "source": "mission"
+  },
+  {
+   "i": 8,
+   "t": "2026-11-14T04:23:02.903",
+   "dt": 5.359,
+   "kind": "understood",
+   "text": "stack green on blue",
+   "by": "rules",
+   "echo": "1) stack green (cube 2) on blue (cube 3)",
+   "errors": [],
+   "say": ""
+  },
+  {
+   "i": 9,
+   "t": "2026-11-14T04:23:02.904",
+   "dt": 5.36,
+   "kind": "proposal",
+   "question": "Here is my plan. Shall I do it?",
+   "rows": [
+    "stack green (cube 2) on blue (cube 3)"
+   ],
+   "by": "rules"
+  },
+  {
+   "i": 10,
+   "t": "2026-11-14T04:23:05.780",
+   "dt": 8.236,
+   "kind": "confirm",
+   "kept": 1,
+   "total": 1,
+   "auto": true
+  },
+  {
+   "i": 11,
+   "t": "2026-11-14T04:23:05.786",
+   "dt": 8.242,
+   "kind": "run_start",
+   "text": "stack green on blue",
+   "source": "mission",
+   "tasks": [
+    "stack green (cube 2) on blue (cube 3)"
+   ],
+   "tasks_data": [
+    {
+     "action": "stack",
+     "cube": 2,
+     "zone": null,
+     "onto": 3,
+     "text": "stack green on blue",
+     "value": null,
+     "pose": null,
+     "undo": false
+    }
+   ]
+  },
+  {
+   "i": 12,
+   "t": "2026-11-14T04:23:30.205",
+   "dt": 32.66,
+   "kind": "task",
+   "idx": 1,
+   "text": "stack green (cube 2) on blue (cube 3)",
+   "outcome": "SUCCESS",
+   "detail": "",
+   "place_err_mm": 1.1942807879231134,
+   "cycle_s": 16.591666666666047,
+   "action": "stack"
+  },
+  {
+   "i": 13,
+   "t": "2026-11-14T04:23:30.206",
+   "dt": 32.661,
+   "kind": "run_done",
+   "ok": true,
+   "n_ok": 1,
+   "n_total": 1,
+   "dt_s": 24.4
+  },
+  {
+   "i": 14,
+   "t": "2026-11-14T04:23:30.206",
+   "dt": 32.661,
+   "kind": "command",
+   "text": "stack red on green",
+   "source": "mission"
+  },
+  {
+   "i": 15,
+   "t": "2026-11-14T04:23:30.261",
+   "dt": 32.716,
+   "kind": "understood",
+   "text": "stack red on green",
+   "by": "rules",
+   "echo": "1) stack red (cube 1) on green (cube 2)",
+   "errors": [],
+   "say": ""
+  },
+  {
+   "i": 16,
+   "t": "2026-11-14T04:23:30.262",
+   "dt": 32.717,
+   "kind": "proposal",
+   "question": "Here is my plan. Shall I do it?",
+   "rows": [
+    "stack red (cube 1) on green (cube 2)"
+   ],
+   "by": "rules"
+  },
+  {
+   "i": 17,
+   "t": "2026-11-14T04:23:32.510",
+   "dt": 34.965,
+   "kind": "confirm",
+   "kept": 1,
+   "total": 1,
+   "auto": true
+  },
+  {
+   "i": 18,
+   "t": "2026-11-14T04:23:32.516",
+   "dt": 34.972,
+   "kind": "run_start",
+   "text": "stack red on green",
+   "source": "mission",
+   "tasks": [
+    "stack red (cube 1) on green (cube 2)"
+   ],
+   "tasks_data": [
+    {
+     "action": "stack",
+     "cube": 1,
+     "zone": null,
+     "onto": 2,
+     "text": "stack red on green",
+     "value": null,
+     "pose": null,
+     "undo": false
+    }
+   ]
+  },
+  {
+   "i": 19,
+   "t": "2026-11-14T04:23:56.243",
+   "dt": 58.698,
+   "kind": "task",
+   "idx": 1,
+   "text": "stack red (cube 1) on green (cube 2)",
+   "outcome": "SUCCESS",
+   "detail": "",
+   "place_err_mm": 0.95276951574051,
+   "cycle_s": 16.48333333333331,
+   "action": "stack"
+  },
+  {
+   "i": 20,
+   "t": "2026-11-14T04:23:56.244",
+   "dt": 58.699,
+   "kind": "run_done",
+   "ok": true,
+   "n_ok": 1,
+   "n_total": 1,
+   "dt_s": 23.7
+  },
+  {
+   "i": 21,
+   "t": "2026-11-14T04:23:56.245",
+   "dt": 58.7,
+   "kind": "mission_end",
+   "text": "Build a tower: 1179 points",
+   "mid": "tower",
+   "score": 1179,
+   "ok": 2,
+   "total": 2,
+   "time_s": 33.1,
+   "new_best": true
+  },
+  {
+   "i": 22,
+   "t": "2026-11-14T04:23:58.884",
+   "dt": 61.34,
+   "kind": "record",
+   "text": "stopped"
+  },
+  {
+   "i": 23,
+   "t": "2026-11-14T04:23:59.058",
+   "dt": 61.513,
+   "kind": "screenshot",
+   "text": "shot_20261114_042358"
+  }
+ ],
+ "records": [
+  {
+   "run": 1,
+   "true_x": 0.0,
+   "true_y": 0.0,
+   "true_yaw_deg": 0.0,
+   "est_x": "",
+   "est_y": "",
+   "est_yaw_deg": "",
+   "pos_err_mm": "",
+   "yaw_err_deg": "",
+   "tags": "",
+   "feasible": "",
+   "total": "",
+   "chosen_yaw_deg": "",
+   "chosen_rank": "",
+   "grasp_offset_mm": "",
+   "place_err_mm": "",
+   "place_yaw_err_deg": "",
+   "upright": "",
+   "outcome": "SUCCESS",
+   "detail": "reset red, green, blue to start spots",
+   "action": "reset",
+   "cube": null,
+   "zone": null,
+   "onto": null,
+   "cube_name": "-",
+   "nb_obstacles": 0,
+   "nb_rejected": 0,
+   "src_pick": "-",
+   "src_target": "-",
+   "stack_z_err_mm": "",
+   "task_idx": 1,
+   "task_text": "reset all cubes to their start spots",
+   "cycle_s": 0.0,
+   "kin_stem": "task01_reset_all"
+  },
+  {
+   "run": 1,
+   "true_x": 0.2999993395364632,
+   "true_y": -0.03000020894019642,
+   "true_yaw_deg": -8.00182063774557e-05,
+   "est_x": 0.30052221448880956,
+   "est_y": -0.030550159407527165,
+   "est_yaw_deg": 0.05003663088899277,
+   "pos_err_mm": 0.7595619089936863,
+   "yaw_err_deg": 0.050269174753991265,
+   "tags": "5,6",
+   "feasible": "4/4",
+   "total": 0.24553315853229996,
+   "chosen_yaw_deg": 0.050036630888986404,
+   "chosen_rank": 1,
+   "grasp_offset_mm": 0.7760226968493456,
+   "place_err_mm": 1.1942807879231134,
+   "place_yaw_err_deg": -0.010177665675934516,
+   "upright": true,
+   "outcome": "SUCCESS",
+   "detail": "",
+   "action": "stack",
+   "cube": 2,
+   "zone": null,
+   "onto": 3,
+   "cube_name": "green",
+   "nb_obstacles": 2,
+   "nb_rejected": 0,
+   "src_pick": "perception (camera, tags 5,6, 3/3 frames)",
+   "src_target": "stack on blue: B pose from perception (camera, tags 11,12, 3/3 frames)",
+   "stack_z_err_mm": -0.013714974443787553,
+   "calc": {
+    "version": 1,
+    "cube": 2,
+    "cube_name": "green",
+    "action": "stack",
+    "src_pick": "perception (camera, tags 5,6, 3/3 frames)",
+    "K": [
+     [
+      1411.2753443679615,
+      0.0,
+      638.8203889970491
+     ],
+     [
+      0.0,
+      1411.4012797744103,
+      356.64348590655817
+     ],
+     [
+      0.0,
+      0.0,
+      1.0
+     ]
+    ],
+    "dist": [
+     -0.03848665709322663,
+     -0.2769126472676418,
+     -0.0003816540184641104,
+     -0.00019375874616652878,
+     2.0431442300348746
+    ],
+    "T_base_cam": [
+     [
+      -0.0022887203420799028,
+      0.8770771912494385,
+      -0.4803440041774134,
+      0.6500509867421669
+     ],
+     [
+      0.9999950137128528,
+      0.0009622245497575239,
+      -0.0030077688320154315,
+      0.0006603712780798299
+     ],
+     [
+      -0.002175846645963351,
+      -0.480348492985989,
+      -0.877075020153614,
+      0.6005059256154536
+     ],
+     [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    ],
+    "n_frames": 3,
+    "cube_tag_ids": [
+     5,
+     6,
+     7,
+     8,
+     9
+    ],
+    "max_reproj_rms_px": 2.0,
+    "perception": {
+     "valid_frames": 3,
+     "tags_used": [
+      5,
+      6
+     ],
+     "tags_by_frame": [
+      [
+       5,
+       6
+      ],
+      [
+       5,
+       6
+      ],
+      [
+       5,
+       6
+      ]
+     ],
+     "rms_px": [
+      0.4330762294681023,
+      0.44260027393769075,
+      0.4277863336584395
+     ],
+     "bad_frames": [],
+     "T_cam_cube": [
+      [
+       -0.0014291771171107733,
+       0.9999987668560578,
+       -0.0006509524809788883,
+       -0.029159603069705102
+      ],
+      [
+       0.8740167417512358,
+       0.0009328313795002094,
+       -0.4858949114409111,
+       -0.030462558459811603
+      ],
+      [
+       -0.4858937050336437,
+       -0.0012633732552118592,
+       -0.8740169971440463,
+       0.6721797137257757
+      ],
+      [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ]
+     ],
+     "est_base": {
+      "x_m": 0.30052221448880956,
+      "y_m": -0.030550159407527165,
+      "z_m": 0.025,
+      "yaw_deg": 0.05003663088899277
+     }
+    },
+    "target": {
+     "x_m": 0.44924778869923143,
+     "y_m": 0.12999396234747193,
+     "z_m": 0.07700000000000001,
+     "yaw_deg": 0.04273741931176538,
+     "src": "stack on blue: B pose from perception (camera, tags 11,12, 3/3 frames)",
+     "action": "stack"
+    },
+    "grasp": {
+     "n_candidates": 4,
+     "n_feasible": 4,
+     "selected_id": "task01-c00",
+     "rows": [
+      {
+       "id": "task01-c00",
+       "yaw_deg": 0.050036630888986404,
+       "faces": "+y/-y",
+       "reject": "",
+       "total": 0.24553315853229996,
+       "norm": [
+        0.46333522640274094,
+        0.0,
+        0.7643305662587587,
+        0.0,
+        0.0
+       ],
+       "raw": [
+        2.7122195923581667,
+        null,
+        0.11783471687062064,
+        0.0,
+        null
+       ]
+      },
+      {
+       "id": "task01-c01",
+       "yaw_deg": 90.05003663088901,
+       "faces": "+x/-x",
+       "reject": "",
+       "total": 0.29920452422833776,
+       "norm": [
+        0.7316920005120795,
+        0.0,
+        0.7643306206296084,
+        5.654319433712919e-16,
+        0.0
+       ],
+       "raw": [
+        4.283096268695153,
+        null,
+        0.11783468968519578,
+        4.440892098500626e-16,
+        null
+       ]
+      },
+      {
+       "id": "task01-c02",
+       "yaw_deg": -179.94996336911098,
+       "faces": "+y/-y",
+       "reject": "",
+       "total": 0.3528661244339426,
+       "norm": [
+        1.0,
+        0.0,
+        0.764330622169713,
+        0.0,
+        0.0
+       ],
+       "raw": [
+        5.853687433643664,
+        null,
+        0.11783468891514351,
+        0.0,
+        null
+       ]
+      },
+      {
+       "id": "task01-c03",
+       "yaw_deg": -89.94996336911099,
+       "faces": "+x/-x",
+       "reject": "",
+       "total": 0.29270789473647124,
+       "norm": [
+        0.6992014367712988,
+        0.0,
+        0.7643380369110567,
+        5.654319433712919e-16,
+        0.0
+       ],
+       "raw": [
+        4.092906664013746,
+        null,
+        0.11783098154447165,
+        4.440892098500626e-16,
+        null
+       ]
+      }
+     ],
+     "weights": [
+      0.2,
+      0.2,
+      0.2,
+      0.2,
+      0.2
+     ],
+     "names": [
+      "motion",
+      "clearance",
+      "kinematic",
+      "grasp",
+      "time"
+     ],
+     "chosen_id": "task01-c00",
+     "chosen_rank_feasible": 1,
+     "place_rejects": {},
+     "approach_m": 0.1,
+     "lift_m": 0.08
+    },
+    "place": {
+     "err_mm": 1.1942807879231134,
+     "yaw_err_deg": -0.010177665675934516,
+     "tol_mm": 10.0,
+     "upright": true,
+     "outcome": "SUCCESS",
+     "stack_z_err_mm": -0.013714974443787553,
+     "stack_z_tol_mm": 10.0,
+     "grasp_offset_mm": 0.7760226968493456,
+     "final_xy_m": [
+      0.44886167568408236,
+      0.13037081670767067
+     ],
+     "final_yaw_deg": -0.012365571348354412
+    }
+   },
+   "chosen_id": "task01-c00",
+   "moved_before_grasp_mm": 5.040354154088269e-06,
+   "kin_log": "D:\\mathe\\MTech\\Projects\\XarmAI\\results\\kin_logs\\20261114_042305_task01_green_on_blue_SUCCESS.txt",
+   "task_idx": 1,
+   "task_text": "stack green (cube 2) on blue (cube 3)",
+   "cycle_s": 16.591666666666047,
+   "kin_stem": "task01_green_on_blue"
+  },
+  {
+   "run": 1,
+   "true_x": 0.374998694096119,
+   "true_y": 0.05000018343775917,
+   "true_yaw_deg": -0.00023575576390640583,
+   "est_x": 0.3735608753061523,
+   "est_y": 0.04985694378597477,
+   "est_yaw_deg": -0.01416639978188453,
+   "pos_err_mm": 1.4449358945681277,
+   "yaw_err_deg": -0.013930600672927286,
+   "tags": "0,1",
+   "feasible": "4/4",
+   "total": 0.2254007089759319,
+   "chosen_yaw_deg": -0.01416639978189089,
+   "chosen_rank": 1,
+   "grasp_offset_mm": 1.421651008034168,
+   "place_err_mm": 0.95276951574051,
+   "place_yaw_err_deg": 0.06787246146224868,
+   "upright": true,
+   "outcome": "SUCCESS",
+   "detail": "",
+   "action": "stack",
+   "cube": 1,
+   "zone": null,
+   "onto": 2,
+   "cube_name": "red",
+   "nb_obstacles": 2,
+   "nb_rejected": 0,
+   "src_pick": "perception (camera, tags 0,1, 3/3 frames)",
+   "src_target": "stack on green: B pose from perception (camera, tags 5,6,9, 3/3 frames)",
+   "stack_z_err_mm": -0.010645686089105766,
+   "calc": {
+    "version": 1,
+    "cube": 1,
+    "cube_name": "red",
+    "action": "stack",
+    "src_pick": "perception (camera, tags 0,1, 3/3 frames)",
+    "K": [
+     [
+      1411.2753443679615,
+      0.0,
+      638.8203889970491
+     ],
+     [
+      0.0,
+      1411.4012797744103,
+      356.64348590655817
+     ],
+     [
+      0.0,
+      0.0,
+      1.0
+     ]
+    ],
+    "dist": [
+     -0.03848665709322663,
+     -0.2769126472676418,
+     -0.0003816540184641104,
+     -0.00019375874616652878,
+     2.0431442300348746
+    ],
+    "T_base_cam": [
+     [
+      -0.0022887203420799028,
+      0.8770771912494385,
+      -0.4803440041774134,
+      0.6500509867421669
+     ],
+     [
+      0.9999950137128528,
+      0.0009622245497575239,
+      -0.0030077688320154315,
+      0.0006603712780798299
+     ],
+     [
+      -0.002175846645963351,
+      -0.480348492985989,
+      -0.877075020153614,
+      0.6005059256154536
+     ],
+     [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    ],
+    "n_frames": 3,
+    "cube_tag_ids": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ],
+    "max_reproj_rms_px": 2.0,
+    "perception": {
+     "valid_frames": 3,
+     "tags_used": [
+      0,
+      1
+     ],
+     "tags_by_frame": [
+      [
+       0,
+       1
+      ],
+      [
+       0,
+       1
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "rms_px": [
+      0.2273006475742356,
+      0.2193751805990537,
+      0.2294837826592127
+     ],
+     "bad_frames": [],
+     "T_cam_cube": [
+      [
+       -0.0025446118629828865,
+       0.9999923920548234,
+       -0.0029564815134231442,
+       0.051087901087807044
+      ],
+      [
+       0.8751575846094308,
+       0.0007964862920039527,
+       -0.48383733600268347,
+       0.03543417349931323
+      ],
+      [
+       -0.48383130019775866,
+       -0.003818565445176202,
+       -0.8751529532069732,
+       0.6400656367327685
+      ],
+      [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ]
+     ],
+     "est_base": {
+      "x_m": 0.3735608753061523,
+      "y_m": 0.04985694378597477,
+      "z_m": 0.025,
+      "yaw_deg": -0.01416639978188453
+     }
+    },
+    "target": {
+     "x_m": 0.4482537713257571,
+     "y_m": 0.1303350621021989,
+     "z_m": 0.127,
+     "yaw_deg": 0.05900839845862334,
+     "src": "stack on green: B pose from perception (camera, tags 5,6,9, 3/3 frames)",
+     "action": "stack"
+    },
+    "grasp": {
+     "n_candidates": 4,
+     "n_feasible": 4,
+     "selected_id": "task01-c00",
+     "rows": [
+      {
+       "id": "task01-c00",
+       "yaw_deg": -0.01416639978189089,
+       "faces": "+y/-y",
+       "reject": "",
+       "total": 0.2254007089759319,
+       "norm": [
+        0.4903459280218801,
+        0.0,
+        0.6366576168577793,
+        0.0,
+        0.0
+       ],
+       "raw": [
+        2.766703261180367,
+        null,
+        0.18167119157111034,
+        0.0,
+        null
+       ]
+      },
+      {
+       "id": "task01-c01",
+       "yaw_deg": 89.98583360021813,
+       "faces": "+x/-x",
+       "reject": "",
+       "total": 0.27133638485323475,
+       "norm": [
+        0.7200153890990534,
+        0.0,
+        0.6366665351671197,
+        5.654319433712919e-16,
+        0.0
+       ],
+       "raw": [
+        4.062578704704798,
+        null,
+        0.18166673241644019,
+        4.440892098500626e-16,
+        null
+       ]
+      },
+      {
+       "id": "task01-c02",
+       "yaw_deg": 179.98583360021814,
+       "faces": "+y/-y",
+       "reject": "",
+       "total": 0.32733154840860207,
+       "norm": [
+        1.0,
+        0.0,
+        0.6366577420430095,
+        5.654319433712919e-16,
+        0.0
+       ],
+       "raw": [
+        5.642349825033953,
+        null,
+        0.18167112897849524,
+        4.440892098500626e-16,
+        null
+       ]
+      },
+      {
+       "id": "task01-c03",
+       "yaw_deg": -90.01416639978187,
+       "faces": "+x/-x",
+       "reject": "",
+       "total": 0.2810820998172619,
+       "norm": [
+        0.7687528559049656,
+        0.0,
+        0.6366576431813433,
+        5.654319433712919e-16,
+        0.0
+       ],
+       "raw": [
+        4.337572542009735,
+        null,
+        0.1816711784093283,
+        4.440892098500626e-16,
+        null
+       ]
+      }
+     ],
+     "weights": [
+      0.2,
+      0.2,
+      0.2,
+      0.2,
+      0.2
+     ],
+     "names": [
+      "motion",
+      "clearance",
+      "kinematic",
+      "grasp",
+      "time"
+     ],
+     "chosen_id": "task01-c00",
+     "chosen_rank_feasible": 1,
+     "place_rejects": {},
+     "approach_m": 0.1,
+     "lift_m": 0.08
+    },
+    "place": {
+     "err_mm": 0.95276951574051,
+     "yaw_err_deg": 0.06787246146224868,
+     "tol_mm": 10.0,
+     "upright": true,
+     "outcome": "SUCCESS",
+     "stack_z_err_mm": -0.010645686089105766,
+     "stack_z_tol_mm": 10.0,
+     "grasp_offset_mm": 1.421651008034168,
+     "final_xy_m": [
+      0.44982926559502207,
+      0.1303633066364826
+     ],
+     "final_yaw_deg": 0.055668019524869765
+    }
+   },
+   "chosen_id": "task01-c00",
+   "moved_before_grasp_mm": 2.7533694362263986e-06,
+   "kin_log": "D:\\mathe\\MTech\\Projects\\XarmAI\\results\\kin_logs\\20261114_042332_task01_red_on_green_SUCCESS.txt",
+   "task_idx": 1,
+   "task_text": "stack red (cube 1) on green (cube 2)",
+   "cycle_s": 16.48333333333331,
+   "kin_stem": "task01_red_on_green"
+  }
+ ],
+ "catches": [],
+ "stats": {
+  "n": 2,
+  "n_ok": 2,
+  "success_pct": 100.0,
+  "mean_place_err_mm": 1.0735251518318116,
+  "mean_cycle_s": 16.537499999999678,
+  "n_err": 2,
+  "n_cycle": 2
+ }
+}

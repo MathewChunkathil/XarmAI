@@ -1,0 +1,31 @@
+wait 1
+shot a0_start
+cmd put the red cube in zone 2
+shot a1_plan
+click yes
+waitidle
+cmd where is the red cube?
+wait 1
+shot a2_after_place_question
+cmd start the conveyor
+cmd feed the green cube and pick the green cube from the belt and place it in zone 3
+shot a3_belt_plan
+click yes
+waitidle
+shot a4_after_catch
+set self.set_cube_state(2, 0.433, 0.05, 0.0); self.set_cube_state(1, 0.375, 0.05, 0.0)
+wait 1
+set self.R.put_cube(1, 0.375, 0.05, 0.0); self.R.put_cube(2, 0.433, 0.05, 0.0)
+wait 1
+cmd put the red cube in zone 1
+click yes
+waitidle
+shot a5_failure
+set self.on_report()
+waitfor not self.report_busy
+wait 1
+shot a6_report_done
+set self.save_session()
+wait 1
+shot a7_saved
+end

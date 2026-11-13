@@ -1,0 +1,219 @@
+pybullet build time: Nov 12 2026 14:39:59
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:501: DeprecationWarning: Call to deprecated function add_font_range_hint (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:502: DeprecationWarning: Call to deprecated function add_font_range (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range(0x2010, 0x2030)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:515: DeprecationWarning: Call to deprecated function add_font_range_hint (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:516: DeprecationWarning: Call to deprecated function add_font_range (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range(0x1F3A4, 0x1F3A4)
+[app] calibration cache ready (2026-11-13 12:10:46)
+[app] constructed in 1.4 s
+[scn] > wait 1
+[scn] > cmd put the red cube in zone 2
+[command/text] 'put the red cube in zone 2' -> 1) place red (cube 1) in zone 2 [rules]
+[preview] planned in 0.4 s: ok
+[brain] Brain: Ollama qwen2.5:3b ready
+[voice] model small.en ready on GPU (cuda float16) in 2.7 s
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved 02_confirm
+[scn] result: -
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved 00_startup
+[scn] > click yes
+[command/text] 'yes' -> confirmed
+--- task 1/1: place red (cube 1) in zone 2 ---
+  pick pose source : perception (camera, tags 0,1, 3/3 frames)
+  target           : zone 2 slot (0.350, 0.315) from workspace.yaml place_zones -> (0.350, 0.315, 0.027)
+id             yaw_deg status    reason               motion  clear  kinem  grasp   time   total
+------------------------------------------------------------------------------------------------
+task01-c00        -0.0 SELECTED                        0.490  0.000  0.637  0.000  0.000   0.225
+task01-c01        90.0 GENERATED                       0.720  0.000  0.637  0.000  0.000   0.271
+task01-c02       180.0 GENERATED                       1.000  0.000  0.637  0.000  0.000   0.327
+task01-c03       -90.0 GENERATED                       0.769  0.000  0.637  0.000  0.000   0.281
+  neighbours considered: green, blue -> 0 of 4 candidates rejected NEIGHBOR_COLLISION
+  chosen task01-c00 (rank 1 of 4 feasible), total 0.225
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved 02_mid_motion
+  place err 1.4 mm (tol 10), upright=True -> SUCCESS  [21.4s]
+  kin log: results/kin_logs/20261114_041935_task01_red_to_zone2_SUCCESS.txt (+ .csv)
+[command] done: 1/1 tasks SUCCESS (22.7 s)
+[scn] > waitidle
+[scn] > cmd where is the red cube?
+[question] where
+[scn] result: Done - 1 of 1 steps OK (22.7 s)
+[scn] > cmd start the conveyor
+[command/text] 'start the conveyor' -> 1) start the conveyor [rules]
+--- task 1/1: start the conveyor ---
+  belt running at 3.0 cm/s
+[command] done: 1/1 tasks SUCCESS (0.0 s)
+[scn] result: Done - 1 of 1 steps OK (0.0 s)
+[scn] > cmd feed the green cube and pick the green cube from the belt and place it in zone 3
+[command/text] 'feed the green cube and pick the green cube from the belt and place it in zone 3' -> 1) feed green (cube 2) onto the conveyor; 2) pick green (cube 2) from the conveyor, place in zone 3 [rules]
+--- task 1/2: feed green (cube 2) onto the conveyor ---
+  green cube fed at s=40 mm, lateral +3.3 mm, yaw -83 deg; belt running 3.0 cm/s
+  kin log: results/kin_logs/20261114_041958_task01_feed_green_SUCCESS.txt (+ .csv)
+--- task 2/2: pick green (cube 2) from the conveyor, place in zone 3 ---
+  belt tracking: v_est 30.05 +- 0.11 mm/s (true 30.00, err +0.05), 5/5 frames
+id             yaw_deg status    reason               motion  clear  kinem  grasp   time   total
+------------------------------------------------------------------------------------------------
+task02-c00         7.3 SELECTED                        0.616  0.000  0.596  0.000  0.000   0.243
+task02-c01        97.3 GENERATED                       0.921  0.000  0.596  0.000  0.000   0.303
+task02-c02      -172.7 GENERATED                       1.000  0.000  0.596  0.000  0.000   0.319
+task02-c03       -82.7 GENERATED                       0.698  0.000  0.596  0.000  0.000   0.259
+  chosen task02-c00 (rank 1), t* = +2.15 s (join 1.33 + hover 0.20 + descend 0.62), predicted s = 117 mm
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved 02a_mid_tracking
+  grasp: tool-vs-cube xy 0.42 mm at contact, offset 0.41 mm after closing (closing axis 0.41 mm)
+  place err 0.4 mm (tol 10), upright=True -> SUCCESS  [16.6s]
+  kin log: results/kin_logs/20261114_042001_task02_green_belt_to_zone3_SUCCESS.txt (+ .csv)
+[command] done: 2/2 tasks SUCCESS (20.9 s)
+[scn] result: Done - 2 of 2 steps OK (20.9 s)
+[scn] > click yes
+[scn] > waitidle
+[scn] > set self.R.plan_place = lambda *a, **k: (None, "NO_IK")
+[scn] > cmd put the blue cube in zone 1
+[command/text] 'put the blue cube in zone 1' -> 1) place blue (cube 3) in zone 1 [rules]
+[preview] planned in 0.2 s: no motion
+[scn] result: Done - 2 of 2 steps OK (20.9 s)
+[scn] > click yes
+[command/text] 'yes' -> confirmed
+--- task 1/1: place blue (cube 3) in zone 1 ---
+  pick pose source : perception (camera, tags 11,12, 3/3 frames)
+  target           : zone 1 slot (0.320, -0.290) from workspace.yaml place_zones -> (0.320, -0.290, 0.027)
+id             yaw_deg status    reason               motion  clear  kinem  grasp   time   total
+------------------------------------------------------------------------------------------------
+task01-c00         0.1 SELECTED                        0.575  0.000  0.470  0.000  0.000   0.209
+task01-c01        90.1 GENERATED                       0.741  0.000  0.470  0.000  0.000   0.242
+task01-c02      -179.9 GENERATED                       1.000  0.000  0.470  0.000  0.000   0.294
+task01-c03       -89.9 GENERATED                       0.834  0.000  0.470  0.000  0.000   0.261
+  neighbours considered: red, green -> 0 of 4 candidates rejected NEIGHBOR_COLLISION
+  kin log: results/kin_logs/20261114_042019_task01_blue_to_zone1_NO_FEASIBLE.txt (+ .csv)
+[command] done: 0/1 tasks SUCCESS (4.4 s)
+[scn] > waitidle
+[scn] > shot c1_failure_card
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved c1_failure_card
+[scn] > set self.R.__dict__.pop("plan_place", None)
+[scn] > set self.on_report()
+[scn] > waitfor not self.report_busy
+[report] D:\mathe\MTech\Projects\XarmAI\results\reports\20261114_042026_xarm_sim_report.pdf
+[scn] > wait 1
+[scn] > shot c2_report_msg
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved c2_report_msg
+[scn] > set self.results.open()
+[scn] > wait 1
+[scn] > shot c3_window
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved c3_window
+[scn] > set self.dpg.set_value("ck_autoconfirm", True); self.cfg['auto_confirm_demo']=True
+[scn] > set self.start_mission("mixed")
+[scn] > waitfor self.driver is None
+--- task 1/1: reset all cubes to their start spots ---
+[command] done: 1/1 tasks SUCCESS (0.0 s)
+[command/mission] 'put the red cube in zone 1' -> 1) place red (cube 1) in zone 1 [rules]
+[preview] planned in 0.4 s: ok
+--- task 1/1: place red (cube 1) in zone 1 ---
+  pick pose source : perception (camera, tags 0,1, 3/3 frames)
+  target           : zone 1 slot (0.320, -0.290) from workspace.yaml place_zones -> (0.320, -0.290, 0.027)
+id             yaw_deg status    reason               motion  clear  kinem  grasp   time   total
+------------------------------------------------------------------------------------------------
+task01-c00        -0.0 SELECTED                        0.490  0.000  0.637  0.000  0.000   0.225
+task01-c01        90.0 GENERATED                       0.720  0.000  0.637  0.000  0.000   0.271
+task01-c02       180.0 GENERATED                       1.000  0.000  0.637  0.000  0.000   0.327
+task01-c03       -90.0 GENERATED                       0.769  0.000  0.637  0.000  0.000   0.281
+  neighbours considered: green, blue -> 0 of 4 candidates rejected NEIGHBOR_COLLISION
+  chosen task01-c00 (rank 1 of 4 feasible), total 0.225
+  place err 1.5 mm (tol 10), upright=True -> SUCCESS  [21.1s]
+  kin log: results/kin_logs/20261114_042039_task01_red_to_zone1_SUCCESS.txt (+ .csv)
+[command] done: 1/1 tasks SUCCESS (22.4 s)
+[command/mission] 'stack green on blue' -> 1) stack green (cube 2) on blue (cube 3) [rules]
+[preview] planned in 0.4 s: ok
+--- task 1/1: stack green (cube 2) on blue (cube 3) ---
+  pick pose source : perception (camera, tags 5,6, 3/3 frames)
+  target           : stack on blue: B pose from perception (camera, tags 11,12, 3/3 frames) -> (0.449, 0.130, 0.077)
+id             yaw_deg status    reason               motion  clear  kinem  grasp   time   total
+------------------------------------------------------------------------------------------------
+task01-c00         0.0 SELECTED                        0.463  0.000  0.764  0.000  0.000   0.246
+task01-c01        90.0 GENERATED                       0.732  0.000  0.764  0.000  0.000   0.299
+task01-c02      -180.0 GENERATED                       1.000  0.000  0.764  0.000  0.000   0.353
+task01-c03       -90.0 GENERATED                       0.699  0.000  0.764  0.000  0.000   0.293
+  neighbours considered: red, blue -> 0 of 4 candidates rejected NEIGHBOR_COLLISION
+  chosen task01-c00 (rank 1 of 4 feasible), total 0.246
+  stack xy err 1.2 mm (tol 10), dz -0.0 mm, upright=True -> SUCCESS  [21.2s]
+  kin log: results/kin_logs/20261114_042104_task01_green_on_blue_SUCCESS.txt (+ .csv)
+[command] done: 1/1 tasks SUCCESS (22.4 s)
+[command/mission] 'start the conveyor' -> 1) start the conveyor [rules]
+--- task 1/1: start the conveyor ---
+  belt running at 3.0 cm/s
+[command] done: 1/1 tasks SUCCESS (0.0 s)
+[command/mission] 'feed the red cube and pick the red cube from the belt and place it in zone 3' -> 1) feed red (cube 1) onto the conveyor; 2) pick red (cube 1) from the conveyor, place in zone 3 [rules]
+--- task 1/2: feed red (cube 1) onto the conveyor ---
+  red cube fed at s=40 mm, lateral -11.0 mm, yaw -174 deg; belt running 3.0 cm/s
+  kin log: results/kin_logs/20261114_042126_task01_feed_red_SUCCESS.txt (+ .csv)
+--- task 2/2: pick red (cube 1) from the conveyor, place in zone 3 ---
+  belt tracking: v_est 30.00 +- 0.05 mm/s (true 30.00, err +0.00), 5/5 frames
+id             yaw_deg status    reason               motion  clear  kinem  grasp   time   total
+------------------------------------------------------------------------------------------------
+task02-c00         6.1 SELECTED                        0.595  0.000  0.607  0.000  0.000   0.240
+task02-c01        96.1 GENERATED                       0.899  0.000  0.607  0.000  0.000   0.301
+task02-c02      -173.9 GENERATED                       1.000  0.000  0.607  0.000  0.000   0.321
+task02-c03       -83.9 GENERATED                       0.697  0.000  0.607  0.000  0.000   0.261
+  chosen task02-c00 (rank 1), t* = +2.15 s (join 1.33 + hover 0.20 + descend 0.62), predicted s = 116 mm
+  grasp: tool-vs-cube xy 0.45 mm at contact, offset 0.45 mm after closing (closing axis 0.41 mm)
+  place err 0.4 mm (tol 10), upright=True -> SUCCESS  [16.4s]
+  kin log: results/kin_logs/20261114_042129_task02_red_belt_to_zone3_SUCCESS.txt (+ .csv)
+[command] done: 2/2 tasks SUCCESS (20.6 s)
+[command/mission] 'stop the conveyor' -> 1) stop the conveyor [rules]
+--- task 1/1: stop the conveyor ---
+  belt stopped
+[command] done: 1/1 tasks SUCCESS (0.0 s)
+[scn] > wait 1
+[scn] > shot c4_mixed_result
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved c4_mixed_result
+[scn] > set self.save_session()
+[session] saved D:/mathe/MTech/Projects/XarmAI/results/gui_v2/phase6/ses_c1080\20261114_042149.json
+[scn] > end
+[scn] done; catches recorded: 2
+[app] first Ready at 1.8 s after launch
+argv[0]=--width=640
+argv[1]=--height=1080
+starting thread 0
+started testThreads thread 0 with threadHandle 0000000000000654
+argc=4
+argv[0] = --unused
+argv[1] = --width=640
+argv[2] = --height=1080
+argv[3] = --start_demo_name=Physics Server
+ExampleBrowserThreadFunc started
+Version = 4.6.0 - Build 32.0.101.6314
+Vendor = Intel
+Renderer = Intel(R) Arc(TM) Graphics
+b3Printf: Selected demo: Physics Server
+starting thread 0
+started MotionThreads thread 0 with threadHandle 0000000000000A70
+MotionThreadFunc thread started
+argv[0]=
+b3Printf: b3Warning[examples/Importers/ImportURDFDemo/BulletUrdfImporter.cpp,1181]:
+
+b3Printf: No default visual for URDF_GEOM_PLANE
+numActiveThreads = 0
+stopping threads
+Thread with taskId 0 with handle 0000000000000A70 exiting
+Thread TERMINATED
+finished
+numActiveThreads = 0
+btShutDownExampleBrowser stopping threads
+Thread with taskId 0 with handle 0000000000000654 exiting
+Thread TERMINATED
+exit 0
