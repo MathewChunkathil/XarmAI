@@ -1,0 +1,76 @@
+pybullet build time: Nov 12 2026 14:39:59
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:525: DeprecationWarning: Call to deprecated function add_font_range_hint (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:526: DeprecationWarning: Call to deprecated function add_font_range (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range(0x2010, 0x2030)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:539: DeprecationWarning: Call to deprecated function add_font_range_hint (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:540: DeprecationWarning: Call to deprecated function add_font_range (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range(0x1F3A4, 0x1F3A4)
+[app] calibration cache ready (2026-11-13 12:10:46)
+[app] constructed in 1.4 s
+[scn] > wait 1
+[scn] > set self.ui_req.append(("rl_open",))
+[scn] > set self.rb_start()
+[scn] > wait 8
+[brain] Brain: Ollama qwen2.5:3b ready
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved 00_startup
+[voice] model small.en ready on GPU (cuda float16) in 6.4 s
+[scn] > shot b7_robust_running
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved b7_robust_running
+[scn] > waitfor self.rb["state"] != "running"
+[scn] > wait 1
+[scn] > shot b8_robust_done
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved b8_robust_done
+[scn] > set self.on_rl_close()
+[scn] > wait 1
+[scn] > set self.ui_req.append(("details",))
+[scn] > wait 1
+[scn] > shot b9_details_backends
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved b9_details_backends
+[scn] > end
+[scn] done; catches recorded: 0
+[app] first Ready at 1.9 s after launch
+argv[0]=--width=640
+argv[1]=--height=1080
+starting thread 0
+started testThreads thread 0 with threadHandle 0000000000000660
+argc=4
+argv[0] = --unused
+argv[1] = --width=640
+argv[2] = --height=1080
+argv[3] = --start_demo_name=Physics Server
+ExampleBrowserThreadFunc started
+Version = 4.6.0 - Build 32.0.101.6314
+Vendor = Intel
+Renderer = Intel(R) Arc(TM) Graphics
+b3Printf: Selected demo: Physics Server
+starting thread 0
+started MotionThreads thread 0 with threadHandle 0000000000000A20
+MotionThreadFunc thread started
+argv[0]=
+b3Printf: b3Warning[examples/Importers/ImportURDFDemo/BulletUrdfImporter.cpp,1181]:
+
+b3Printf: No default visual for URDF_GEOM_PLANE
+argv[0]=
+b3Printf: b3Warning[examples/Importers/ImportURDFDemo/BulletUrdfImporter.cpp,1181]:
+
+b3Printf: No default visual for URDF_GEOM_PLANE
+numActiveThreads = 0
+stopping threads
+Thread with taskId 0 with handle 0000000000000A20 exiting
+Thread TERMINATED
+finished
+numActiveThreads = 0
+btShutDownExampleBrowser stopping threads
+Thread with taskId 0 with handle 0000000000000660 exiting
+Thread TERMINATED
+exit 0

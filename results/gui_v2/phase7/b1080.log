@@ -1,0 +1,90 @@
+pybullet build time: Nov 12 2026 14:39:59
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:525: DeprecationWarning: Call to deprecated function add_font_range_hint (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:526: DeprecationWarning: Call to deprecated function add_font_range (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range(0x2010, 0x2030)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:539: DeprecationWarning: Call to deprecated function add_font_range_hint (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:540: DeprecationWarning: Call to deprecated function add_font_range (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range(0x1F3A4, 0x1F3A4)
+[app] calibration cache ready (2026-11-13 12:10:46)
+[app] constructed in 1.9 s
+[brain] Brain: Ollama qwen2.5:3b ready
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved 00_startup
+[scn] > wait 1
+[scn] > shot b0_start
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved b0_start
+[scn] > camshot b1_cam_normal
+[scn] saved b1_cam_normal
+[scn] > fullcam b1_full_normal
+[scn] saved b1_full_normal
+[scn] > set self.set_realism({"noise": 4.0})
+[realism] noise 4.0x
+[scn] > camshot b2_cam_noise
+[scn] saved b2_cam_noise
+[scn] > fullcam b2_full_noise
+[voice] model small.en ready on GPU (cuda float16) in 8.8 s
+[scn] saved b2_full_noise
+[scn] > set self.set_realism({"noise": 1.0, "light": 35.0})
+[realism] light 35 %
+[scn] > camshot b3_cam_dim
+[scn] saved b3_cam_dim
+[scn] > fullcam b3_full_dim
+[scn] saved b3_full_dim
+[scn] > set self.set_realism({"light": 100.0, "blur": 3.0})
+[realism] blur 3.0 px
+[scn] > camshot b4_cam_blur
+[scn] saved b4_cam_blur
+[scn] > fullcam b4_full_blur
+[scn] saved b4_full_blur
+[scn] > set self.set_realism({"blur": 0.0, "hidden": 40.0})
+[realism] tag hidden 40 %
+[scn] > camshot b5_cam_hidden
+[scn] saved b5_cam_hidden
+[scn] > fullcam b5_full_hidden
+[scn] saved b5_full_hidden
+[scn] > set self.on_rl_reset(); self.ui_req.append(("rl_open",))
+[realism] normal camera
+[scn] > wait 1
+[scn] > shot b6_popup_reset
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved b6_popup_reset
+[scn] > end
+[scn] done; catches recorded: 0
+[app] first Ready at 2.4 s after launch
+argv[0]=--width=640
+argv[1]=--height=1080
+starting thread 0
+started testThreads thread 0 with threadHandle 0000000000000714
+argc=4
+argv[0] = --unused
+argv[1] = --width=640
+argv[2] = --height=1080
+argv[3] = --start_demo_name=Physics Server
+ExampleBrowserThreadFunc started
+Version = 4.6.0 - Build 32.0.101.6314
+Vendor = Intel
+Renderer = Intel(R) Arc(TM) Graphics
+b3Printf: Selected demo: Physics Server
+starting thread 0
+started MotionThreads thread 0 with threadHandle 000000000000091C
+MotionThreadFunc thread started
+argv[0]=
+b3Printf: b3Warning[examples/Importers/ImportURDFDemo/BulletUrdfImporter.cpp,1181]:
+
+b3Printf: No default visual for URDF_GEOM_PLANE
+numActiveThreads = 0
+stopping threads
+Thread with taskId 0 with handle 000000000000091C exiting
+Thread TERMINATED
+finished
+numActiveThreads = 0
+btShutDownExampleBrowser stopping threads
+Thread with taskId 0 with handle 0000000000000714 exiting
+Thread TERMINATED
+exit 0

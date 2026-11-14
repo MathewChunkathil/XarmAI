@@ -1,0 +1,129 @@
+pybullet build time: Nov 12 2026 14:39:59
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:525: DeprecationWarning: Call to deprecated function add_font_range_hint (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:526: DeprecationWarning: Call to deprecated function add_font_range (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range(0x2010, 0x2030)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:539: DeprecationWarning: Call to deprecated function add_font_range_hint (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
+D:\mathe\MTech\Projects\XarmAI\scripts\sim_app.py:540: DeprecationWarning: Call to deprecated function add_font_range (This call is a no-op because character ranges are now automatic).
+  dpg.add_font_range(0x1F3A4, 0x1F3A4)
+[app] calibration cache ready (2026-11-13 12:10:46)
+[app] constructed in 1.4 s
+[scn] > wait 1
+[scn] > set self.ui_req.append(("details",))
+[scn] > set self.set_realism({"noise": 4.0, "blur": 2.0})
+[realism] noise 4.0x, blur 2.0 px
+[scn] > camshot d1_cam_noise_blur
+[brain] Brain: Ollama qwen2.5:3b ready
+[scn] saved d1_cam_noise_blur
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved 00_startup
+[scn] > set self.set_realism({"noise": 1.0, "blur": 0.0, "hidden": 40.0, "light": 45.0})
+[realism] light 45 %, tag hidden 40 %
+[scn] > camshot d2_cam_dim_hidden
+[scn] saved d2_cam_dim_hidden
+[scn] > set self.ui_req.append(("rl_open",))
+[scn] > set self.rb_start()
+[scn] > waitfor self.rb["state"] != "running"
+[voice] model small.en ready on GPU (cuda float16) in 6.9 s
+[scn] > wait 1
+[scn] > shot d3_robust_done
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved d3_robust_done
+[scn] > set self.on_rl_reset(); self.on_rl_close()
+[realism] normal camera
+[scn] > wait 1
+[scn] > set self.set_robot_backend("xarm_dry_run")
+[backend] Robot: DRY-RUN. Every command is logged to D:/mathe/MTech/Projects/XarmAI/results/gui_v2/phase7/dry_d1080\xarm_dry_run_20261114_082153.jsonl and nothing is sent.
+[scn] > cmd put the green cube in zone 3
+[command/text] 'put the green cube in zone 3' -> 1) place green (cube 2) in zone 3 [rules]
+[preview] planned in 0.4 s: ok
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved 02_confirm
+[scn] result: Robot: DRY-RUN. Every command is logged to D:/mathe/MTech/Projects/XarmAI/results/gui_v2/phase7/dry_d1080\xarm_dry_run_20261114_082153.jsonl and nothing is sent.
+[scn] > click yes
+[command/text] 'yes' -> confirmed
+--- task 1/1: place green (cube 2) in zone 3 ---
+[dry-run] to_park: joints 86 -29 -29 0 0 deg, 0 deg/s, 0.3 s
+  pick pose source : perception (camera, tags 5,6, 3/3 frames)
+  target           : zone 3 slot (0.530, -0.290) from workspace.yaml place_zones -> (0.530, -0.290, 0.027)
+id             yaw_deg status    reason               motion  clear  kinem  grasp   time   total
+------------------------------------------------------------------------------------------------
+task01-c00         0.1 SELECTED                        0.464  0.000  0.765  0.000  0.000   0.246
+task01-c01        90.1 GENERATED                       0.732  0.000  0.765  0.000  0.000   0.299
+task01-c02      -179.9 GENERATED                       1.000  0.000  0.765  0.000  0.000   0.353
+task01-c03       -89.9 GENERATED                       0.699  0.000  0.765  0.000  0.000   0.293
+  neighbours considered: red, blue -> 0 of 4 candidates rejected NEIGHBOR_COLLISION
+  chosen task01-c00 (rank 1 of 4 feasible), total 0.246
+[dry-run] to_ready: joints 0 -29 -29 0 0 deg, 87 deg/s, 1.9 s
+[dry-run] to_pregrasp: joints -6 -29 -23 52 -6 deg, 67 deg/s, 1.5 s
+[dry-run] descend: joints -6 -12 -17 29 -6 deg, 24 deg/s, 1.9 s
+[dry-run] close_gripper: gripper 19.9 deg
+[dry-run] lift: joints -6 -27 -21 48 -6 deg, 24 deg/s, 1.5 s
+[dry-run] transfer: joints -29 30 -92 62 -29 deg, 79 deg/s, 1.7 s
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved 02_mid_motion
+[dry-run] place_descend: joints -29 38 -88 50 -29 deg, 13 deg/s, 1.9 s
+[dry-run] open_gripper: gripper 0.0 deg
+[dry-run] place_retreat: joints -29 30 -92 62 -29 deg, 13 deg/s, 1.9 s
+[dry-run] to_ready_2: joints 0 -29 -29 0 0 deg, 74 deg/s, 1.6 s
+[dry-run] to_park_end: joints 86 -29 -29 0 0 deg, 87 deg/s, 1.9 s
+  place err 0.4 mm (tol 10), upright=True -> SUCCESS  [22.0s]
+  kin log: results/kin_logs/20261114_082154_task01_green_to_zone3_SUCCESS.txt (+ .csv)
+[command] done: 1/1 tasks SUCCESS (23.3 s)
+[scn] > waitidle
+[scn] > wait 1
+[scn] > shot d4_dryrun_pick
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved d4_dryrun_pick
+[scn] > set self.set_camera_backend("webcam")
+[backend] No webcam found (tried device 7). Staying on the simulated camera.
+[scn] > waitfor self.hw_idle()
+[scn] > wait 2
+[scn] > shot d5_webcam_missing
+[shot] screen failed full-desktop capture disabled for the voice test (dpg + 3d only)
+[diag] windows ['XarmAI — 3D  1920,0,2560,1080', 'XarmAI - Pic -9,0,1911,1080'] | dpg vp 1898x1024 | dpi_aware=1
+[shot] saved d5_webcam_missing
+[scn] > end
+[scn] done; catches recorded: 0
+[app] first Ready at 1.9 s after launch
+argv[0]=--width=640
+argv[1]=--height=1080
+starting thread 0
+started testThreads thread 0 with threadHandle 0000000000000784
+argc=4
+argv[0] = --unused
+argv[1] = --width=640
+argv[2] = --height=1080
+argv[3] = --start_demo_name=Physics Server
+ExampleBrowserThreadFunc started
+Version = 4.6.0 - Build 32.0.101.6314
+Vendor = Intel
+Renderer = Intel(R) Arc(TM) Graphics
+b3Printf: Selected demo: Physics Server
+starting thread 0
+started MotionThreads thread 0 with threadHandle 0000000000000A6C
+MotionThreadFunc thread started
+argv[0]=
+b3Printf: b3Warning[examples/Importers/ImportURDFDemo/BulletUrdfImporter.cpp,1181]:
+
+b3Printf: No default visual for URDF_GEOM_PLANE
+argv[0]=
+b3Printf: b3Warning[examples/Importers/ImportURDFDemo/BulletUrdfImporter.cpp,1181]:
+
+b3Printf: No default visual for URDF_GEOM_PLANE
+numActiveThreads = 0
+stopping threads
+Thread with taskId 0 with handle 0000000000000A6C exiting
+Thread TERMINATED
+finished
+numActiveThreads = 0
+btShutDownExampleBrowser stopping threads
+Thread with taskId 0 with handle 0000000000000784 exiting
+Thread TERMINATED
+exit 0

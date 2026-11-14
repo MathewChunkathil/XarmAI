@@ -12,6 +12,17 @@ All numbers below come from `results/sim_demo/summary.md` (seed 0, headless batc
 Every run (app and batch) also writes a validation log pair `results/kin_logs/<time>_runNN_x.._y.._yaw.._OUTCOME.txt/.csv`
 (FK check vs an independent FK, IK errors, trajectory equations, joint speed/acceleration vs limits, model torques).
 
+## 0. GUI v2 live tour (use this when you demo the app, about 4 minutes)
+Start the app (`run_app.bat`); wait for the green **Calibrated** chip. Say the honesty banner above first: the amber **SIMULATION ONLY** label is always on screen.
+1. **Tour** (30 s): let the walkthrough run (Next), or skip it with Esc. It names the status bar, talk, map, cubes, conveyor, details.
+2. **Chat + plan card** (60 s): type `put the red cube in zone 2` (or click the "Red to 1" chip). A card and a ghost arm preview the plan. Untick a step to show it can be dropped, press **Yes** (or Y). Then ask `where is the red cube?` and `undo`.
+3. **Click to act** (30 s): click a cube on the scene map, choose **Stack on ...**. Point at the dashed safety box; click-place a cube outside it to show the refusal reason.
+4. **Conveyor** (60 s): **Start belt**, tick **Auto-catch** into zone 3, **Feed now**. The readout shows the camera speed estimate against the true speed. Or say `catch everything from the belt into zone 3`.
+5. **Scenarios** (30 s): open **Scenarios**, run "Sort by colour"; tick "Answer the plan cards for me" for a hands-off run. Show the score.
+6. **PDF** (20 s): **Make PDF report** - session story, calc sheets per task and per belt catch.
+7. **Hardware prep** (30 s, optional): Details > Backends. Open **Realism sliders**, raise noise / lower light, press **Run robustness check** (about 1 minute) and read the table. Switch **Robot** to xArm dry-run: the chip turns amber `Robot: DRY-RUN, no real motion`; run a pick and show the command log in `results/dry_run`. Say clearly that nothing real moved.
+If something fails mid-demo: **STOP NOW** (Esc), then **Reset all cubes** (R).
+
 ## 1. Problem (30 s)
 A UFACTORY xArm 5 must pick a 50 mm cube from a random place and put it at a target, using a cheap USB webcam (Logitech C270)
 and AprilTags on the cube. The hard parts are: knowing where the camera is relative to the robot, getting the cube pose

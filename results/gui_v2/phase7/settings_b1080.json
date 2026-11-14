@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "text_scale": 1.0,
+  "high_contrast": false,
+  "show_tour": true,
+  "details_open": false,
+  "playback_speed": 1.0,
+  "speed_cap": 4.0,
+  "show_limits": true,
+  "viewport": null,
+  "voice": {
+    "speak_replies": true
+  },
+  "beep": true,
+  "preview": true,
+  "auto_retry": false,
+  "belt": {
+    "speed_cm_s": 3.0,
+    "feed_cube": 1,
+    "feed_pos_cm": 4.0,
+    "auto_feed_s": 10.0,
+    "auto_catch": false,
+    "catch_kind": "zone",
+    "catch_zone": 1,
+    "catch_cube": 3
+  },
+  "start_layout": null,
+  "mission_best": {},
+  "auto_confirm_demo": false,
+  "rec_max_s": 60,
+  "realism": {
+    "noise": 1.0,
+    "light": 100.0,
+    "blur": 0.0,
+    "hidden": 0.0
+  },
+  "backends": {
+    "camera": "sim",
+    "robot": "sim"
+  }
+}

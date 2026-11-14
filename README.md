@@ -45,9 +45,22 @@ Pass them to `install.bat` (or call `powershell -ExecutionPolicy Bypass -File in
 
 Manual install instead (pybullet has no Windows wheel on PyPI, so first install the prebuilt one from release `deps-v1`: `.venv\Scripts\python -m pip install https://github.com/MathewChunkathil/XarmAI/releases/download/deps-v1/pybullet-3.2.7-cp312-cp312-win_amd64.whl`): `py -3.12 -m venv .venv`, then `.venv\Scripts\python -m pip install -r requirements.txt` (and `-r requirements-gpu.txt` on NVIDIA).
 
-## Using the app
-Start with `run_app.bat` (same as `.venv\Scripts\python -I scripts\sim_app.py`). Left: 3D view (view only, green PICK zone, orange PLACE zones).
-Right: control window (scroll with the mouse wheel if the window is small).
+## Using the app (GUI v2)
+Start with `run_app.bat` (same as `.venv\Scripts\python -I scripts\sim_app.py`). One screen, no tabs, no scrolling, from 1366x768 up to 1920x1080.
+The 3D window docks beside it (small screens: the **3D window** button brings it forward). Everything is SIMULATION ONLY.
+
+- **Tour**: a short walkthrough starts at every launch (Next / Back / Skip; untick "show at start" to stop it). **Help (?)** replays it, or starts three hands-on missions.
+- **Status bar + STOP NOW**: top. It shows what the robot is doing, a progress bar and tips. **STOP NOW** (Esc) halts the arm at once. Chips under it: calibration, voice, brain, belt, hardware.
+- **Talk (chat)**: left. Type or hold SPACE and speak. Before any arm motion a plan card shows the steps (untick one to drop it) and a see-through **ghost arm** plays the plan in 3D; answer Yes / No (Y / N). Ask questions ("where is the red cube?", "why did it fail?"), say "undo". A failed step gets a Retry / Skip / Reset card.
+- **Click to act**: click a cube on the scene map or in the camera view: place in a zone, stack on a cube, feed to the belt, back to start. The dashed **safety box** is the limit; a pick or place outside it is refused with the reason.
+- **Conveyor**: right. Belt on/off and speed (0-6 cm/s), feed a cube, auto-feed every N s, auto-catch into a zone or onto a cube. Everything also works by voice or text ("catch everything from the belt into zone 3").
+- **Scenarios**: sort by colour, build a tower, catch 3 from the belt, mixed: score and best score. Save a session and replay it later. "Answer the plan cards for me" = demo mode.
+- **PDF report**: **Make PDF report** builds the session story (what you said, how it was understood, the outcome), a calculation sheet per task and per belt catch, then the kinematics pages, and opens it.
+- **Screenshot / Record**: pictures and a short MP4 clip of the 3D view and the camera, in `results/recordings`.
+- **Hardware prep** (Details > Backends, chip row): the **Realism sliders** window makes the simulated camera noisier, dimmer, blurrier or hides part of the top tag, and **Run robustness check** runs picks at five camera levels in a hidden simulation and shows how many worked. The **Camera** menu (simulated / webcam: live preview and tag detection only) and the **Robot** menu (simulated / xArm dry-run) prepare the real hardware; dry-run writes every command it would send to `results/dry_run/*.jsonl` and sends nothing, and the chip shows `Robot: DRY-RUN, no real motion`. See [docs/BACKENDS.md](docs/BACKENDS.md).
+- **Remembered**: window size, text size (A- / A+), high contrast, belt settings, realism sliders, backends, start layout, best scores.
+
+Older notes on the controls (still true; the layout above replaces the scroll window):
 
 - **Cubes**: three identified cubes (red 1, green 2, blue 3) and three place zones. Pick pose sliders (x, y, yaw), Random pose, Pick & Place, Home, Recalibrate, speed 0.25x-4x (playback only).
 - **Commands** (type in the Commands box, Run or Enter; tasks run one after another):
@@ -114,7 +127,8 @@ Config files are YAML and mostly PLACEHOLDER values: `config/workspace/workspace
 
 ## Docs
 - [sim/README.md](sim/README.md) - detailed simulator, conveyor, voice, kin-log docs
-- [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) - 5-minute demo script
+- [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) - 5-minute demo script (with the GUI v2 tour)
+- [docs/BACKENDS.md](docs/BACKENDS.md) - how to plug the real xArm and C270 in later
 - [SIM_DEMO_PLAN.md](SIM_DEMO_PLAN.md), [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), [ARCHITECTURE_OVERVIEW.md](ARCHITECTURE_OVERVIEW.md)
 - Spec: [01 Project](01_PROJECT_SPECIFICATION.md), [02 Architecture](02_SYSTEM_ARCHITECTURE.md), [03 Software](03_SOFTWARE_AND_REPOSITORY.md),
   [04 Robot/tool](04_ROBOT_AND_TOOL_INTEGRATION.md), [05 Vision](05_VISION_AND_CALIBRATION.md), [06 Grasp/motion](06_GRASP_AND_MOTION_PLANNING.md),

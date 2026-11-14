@@ -1,0 +1,12 @@
+wait 1
+set self.set_realism({"light": 60.0})
+set self.ui_req.append(("rl_open",))
+set self.rb_start()
+waitfor self.rb["state"] != "running"
+wait 1
+shot e1_popup_full
+set self.ui_req.append(("hw_chip",))
+set self.on_rl_close()
+wait 1
+shot e2_details_via_chip
+end

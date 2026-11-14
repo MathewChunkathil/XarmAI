@@ -12,6 +12,7 @@ calibration, exactly as with the real camera.
 
 Camera frame = OpenCV (x right, y down, z forward). World = robot base frame.
 """
+import copy
 import math
 import cv2
 import numpy as np
@@ -26,6 +27,7 @@ def load_cfg(path):
 class C270SimCamera:
     def __init__(self, cfg, rng=None):
         self.cfg = cfg
+        self.base_cfg = copy.deepcopy(cfg)       # the yaml values; set_effects() always starts from these
         self.rng = rng if rng is not None else np.random.default_rng(0)
         self.W, self.H = int(cfg["width"]), int(cfg["height"])
         diag = math.hypot(self.W, self.H)
@@ -64,14 +66,40 @@ class C270SimCamera:
     def T_world_cam_true(self):
         return self._T_world_cam.copy()
 
+    # ---- realism (phase 7): image effects only. K, dist, the mount and the distortion map are NEVER touched,
+    # so a calibration made before stays valid ----
+    def set_effects(self, noise=1.0, light=1.0, blur_px=0.0, hidden=0.0):
+        """noise: x the yaml noise (0 = none). light: brightness gain (1 = normal, 0.3 = dim). blur_px: EXTRA Gaussian sigma in
+        pixels on top of the yaml blur. hidden: fraction 0..0.9 of every visible cube tag covered by a dark patch (see render(patches=))."""
+        c = copy.deepcopy(self.base_cfg)
+        c["noise"]["read_sigma_gray"] *= float(noise)
+        c["noise"]["shot_gain"] *= float(noise) ** 2          # shot variance scales with the square of the sigma multiplier
+        c["blur_sigma_px"] = float(c["blur_sigma_px"]) + max(0.0, float(blur_px))
+        c["light_gain"] = max(0.05, float(light))
+        c["hidden_frac"] = min(0.9, max(0.0, float(hidden)))
+        self.cfg = c                                            # one atomic swap: a frame is rendered with the old or the new set
+
+    @staticmethod
+    def cover_tags(bgr, patches, frac, shade=(48, 48, 52)):
+        """Dark vertical strip over the left `frac` of each tag patch (u, v, w_px, h_px) - a finger / shadow over a tag."""
+        for (u, v, sw, sh) in patches:
+            x0, x1 = int(round(u - sw / 2 - 2)), int(round(u - sw / 2 + frac * sw))
+            y0, y1 = int(round(v - sh / 2 - 2)), int(round(v + sh / 2 + 2))
+            cv2.rectangle(bgr, (x0, y0), (x1, y1), shade, -1)
+        return bgr
+
     # ---- rendering ----
-    def render(self, pyb_client, gui=False, apply_effects=True):
-        """pyb_client: pybullet_utils BulletClient (or the `pybullet` module). Returns BGR uint8 HxWx3."""
+    def render(self, pyb_client, gui=False, apply_effects=True, patches=None):
+        """pyb_client: pybullet_utils BulletClient (or the `pybullet` module). Returns BGR uint8 HxWx3.
+        patches: [(u, v, w_px, h_px)] tag rectangles in IDEAL (pinhole) pixels; covered by cfg['hidden_frac'] when that is > 0."""
         p = pyb_client
         renderer = self._p.ER_BULLET_HARDWARE_OPENGL if gui else self._p.ER_TINY_RENDERER
         img = p.getCameraImage(self.W, self.H, self.view, self.proj, renderer=renderer, shadow=0)[2]
         rgb = np.asarray(img, np.uint8).reshape(self.H, self.W, 4)[:, :, :3]
         bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        hf = self.cfg.get("hidden_frac", 0.0)
+        if apply_effects and patches and hf > 0:
+            bgr = self.cover_tags(bgr, patches, hf)             # before the lens distortion: the patch bends with the scene
         bgr = cv2.remap(bgr, self._mapx, self._mapy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
         if not apply_effects:
             return bgr
@@ -80,7 +108,7 @@ class C270SimCamera:
         s = c["blur_sigma_px"]
         if s > 0:
             x = cv2.GaussianBlur(x, (0, 0), s)
-        x *= 1.0 + self.rng.uniform(-c["brightness_jitter"], c["brightness_jitter"])
+        x *= (1.0 + self.rng.uniform(-c["brightness_jitter"], c["brightness_jitter"])) * c.get("light_gain", 1.0)
         var = c["noise"]["read_sigma_gray"] ** 2 + c["noise"]["shot_gain"] * np.clip(x, 0, 255)
         x += self.rng.standard_normal(x.shape).astype(np.float32) * np.sqrt(var)
         x = np.clip(x, 0, 255).astype(np.uint8)

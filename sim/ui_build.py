@@ -8,11 +8,14 @@ import math
 
 import numpy as np
 
+from sim import backends as bk_mod
+from sim import realism as rl_mod
 from sim import ui_layout as ul
 from sim.ui_theme import CHIP
 
 DEG = "°"
 MIC_IDLE = "\U0001F3A4 Hold to talk / SPACE"
+CHIP_W, CHIP_HW_W = 160, 244                  # logical px: the four state chips / the hardware chip (the dry-run text is long)
 HEALTH_KEYS = ("mic", "gpu", "ollama", "calib", "voice")
 HEALTH_LABELS = {"mic": "Microphone", "gpu": "GPU (voice)", "ollama": "Brain (Ollama)", "calib": "Calibration",
                  "voice": "Voice model"}
@@ -62,6 +65,14 @@ HELP_TEXT = (
     "    and replays it later. 'Answer the plan cards for me' = demo mode.\n"
     "  Screenshot and Record save pictures and a short MP4 clip of the 3D view\n"
     "    and the camera to results/recordings.\n"
+    "\n"
+    "HARDWARE PREP (Details > Backends)\n"
+    "  Camera realism: sliders for noise, light, blur and a hidden top tag.\n"
+    "    Run check = picks at five camera levels in a hidden simulation.\n"
+    "  Camera menu: simulated or webcam (preview + tags only).\n"
+    "  Robot menu: simulated or xArm dry-run. Dry-run only writes the\n"
+    "    commands it would send to results/dry_run. Nothing moves, nothing\n"
+    "    is sent. The chip row says DRY-RUN while it is on.\n"
     "\n"
     "LEARN\n"
     "  Tour: six stops (status, talk, map, cubes, conveyor, details).\n"
@@ -124,6 +135,7 @@ def build_all(app):
         _last(app, dpg)
         _bottom(app, dpg)
     _details(app, dpg)
+    _realism_popup(app, dpg)
     _tips(app, dpg)
     _health_popup(app, dpg)
     _help_popup(app, dpg)
@@ -145,7 +157,8 @@ def _banner(app, dpg):
 def _chips(app, dpg):
     with dpg.group(horizontal=True, tag="g_chips"):
         for tag in ("chip_cal", "chip_voice", "chip_brain", "chip_belt"):
-            btn(app, dpg, "...", tag, app.on_chip, 208, 28, app.th["chip_wait"])
+            btn(app, dpg, "...", tag, app.on_chip, CHIP_W, 28, app.th["chip_wait"])
+        btn(app, dpg, "Hardware: simulated", "chip_hw", app.on_chip_hw, CHIP_HW_W, 28, app.th["chip_off"])
     text(app, dpg, "SIMULATION ONLY", "amber", tag="t_sim")
     text(app, dpg, "", "soft", tag="t_stats")                     # live session numbers (sim/stats.py), full text in the tooltip
     with dpg.tooltip("t_stats"):
@@ -200,7 +213,8 @@ def _map(app, dpg):
 
 def _cam(app, dpg):
     with panel(app, dpg, "p_cam"):
-        title(app, dpg, "Camera (simulated) - click a cube")
+        text(app, dpg, "CAMERA (SIMULATED) - CLICK A CUBE", "accent", tag="t_cam_title")
+        dpg.add_separator()
         dpg.add_image("tex_cam", tag="img_cam", width=100, height=56)
 
 
@@ -377,6 +391,18 @@ TIPS = {"ck_speak": "Read the robot's answers and questions aloud.",
         "sl_cap": "The playback Speed slider can never go above this. Lower it for a slower, safer demo.",
         "ck_limits": "Draw the dashed SAFETY BOX (the arm refuses picks and places outside it).",
         "sl_speed": "Playback speed of the arm (capped by Details > Safety > Speed cap).",
+        "chip_hw": "Which camera and robot are in use. Simulated = nothing real is connected. DRY-RUN = the commands for the real xArm are only written to a log file. Click to open Details > Backends.",
+        "cb_camera": "Where the camera picture comes from. Webcam = live preview and tag detection only (no calibration, picks still use the simulated camera). No webcam found: stays on the simulation.",
+        "cb_robot": "Which robot gets the commands. xArm dry-run writes every command it WOULD send to a log file and sends nothing; the simulated arm still moves.",
+        "b_dry_log": "Open the folder with the dry-run command logs (one JSON line per command).",
+        "b_rl_open": "Camera realism sliders (noise, light, blur, hidden tag) and the robustness check.",
+        "sl_rl_noise": "Sensor noise in times the placeholder amount. 1.0x = the normal simulated camera.",
+        "sl_rl_light": "Scene brightness. 100 % = normal. A dim room makes the tags harder to find.",
+        "sl_rl_blur": "Extra blur in pixels (out of focus, motion) on top of the normal blur.",
+        "sl_rl_hidden": "How much of every cube top tag a dark patch (finger, shadow) hides. The side tags stay visible.",
+        "b_rl_reset": "Put all four sliders back to the normal simulated camera.",
+        "in_rb_n": "Pick attempts per level. More = a better number, but slower (about 6 s per pick).",
+        "b_rb_run": "Run picks at five camera levels in a hidden simulation and show how many worked. The visible arm does not move.",
         "i_sw_1": "Click for actions on this cube.", "i_sw_2": "Click for actions on this cube.", "i_sw_3": "Click for actions on this cube."}
 
 
@@ -475,11 +501,72 @@ def _details(app, dpg):
                 dpg.add_spacer(height=4)
                 dpg.add_checkbox(label="Show safety box", tag="ck_limits", default_value=app.cfg["show_limits"],
                                  callback=app.on_limits)
+            with panel(app, dpg, "d_hw", no_scrollbar=False):
+                _backends(app, dpg)
             with panel(app, dpg, "log_win", no_scrollbar=False):
                 with dpg.group(horizontal=True):
                     text(app, dpg, "LOG", "accent")
                     text(app, dpg, "", "muted", tag="t_fps")
                 dpg.add_separator()
+
+
+def _backends(app, dpg):
+    """Details > Backends: which camera / robot is in use (inside the d_hw panel)."""
+    text(app, dpg, "BACKENDS", "accent")
+    dpg.add_separator()
+    text(app, dpg, "Camera", "muted")
+    dpg.add_combo([bk_mod.CAMERA_LABELS[k] for k in bk_mod.CAMERA_KINDS], tag="cb_camera", width=-1, callback=app.on_backend_cam,
+                  default_value=bk_mod.CAMERA_LABELS["sim"])
+    text(app, dpg, "Robot", "muted")
+    dpg.add_combo([bk_mod.ROBOT_LABELS[k] for k in bk_mod.ROBOT_KINDS], tag="cb_robot", width=-1, callback=app.on_backend_robot,
+                  default_value=bk_mod.ROBOT_LABELS["sim"])
+    dpg.add_spacer(height=2)
+    btn(app, dpg, "Camera realism ...", "b_rl_open", app.on_rl_open, -1, 28, app.th["ghost"])
+    btn(app, dpg, "Open dry-run logs", "b_dry_log", app.on_dry_log, -1, 28, app.th["ghost"])
+    text(app, dpg, "Everything is simulated.", "soft", tag="hw_status", wrap=0)
+    text(app, dpg, "", "muted", tag="hw_last", wrap=0)
+
+
+def _realism_popup(app, dpg):
+    """Realism sliders + robustness check (a small window; Details > Backends opens it)."""
+    r = app.cfg["realism"]
+    with dpg.window(tag="rl_win", label="Camera realism", no_collapse=True, show=False, width=520, height=520, pos=[200, 100],
+                    on_close=app.on_rl_close):
+        text(app, dpg, "Make the simulated camera worse, like a real C270 on a bad day. Picks use this picture.", "soft", wrap=0)
+        with dpg.table(tag="t_rl", header_row=False, policy=dpg.mvTable_SizingFixedFit):
+            dpg.add_table_column(width_fixed=True, init_width_or_weight=int(80 * app.U))
+            dpg.add_table_column(width_stretch=True, init_width_or_weight=1.0)
+            for key, (lab, dv, lo, hi, fmt, tip) in rl_mod.FIELDS.items():
+                with dpg.table_row():
+                    text(app, dpg, lab, "text")
+                    dpg.add_slider_float(tag="sl_rl_" + key, min_value=lo, max_value=hi, default_value=r[key], format=fmt, width=-1,
+                                         callback=app.on_realism, user_data=key)
+        with dpg.group(horizontal=True):
+            btn(app, dpg, "Reset to default", "b_rl_reset", app.on_rl_reset, 140, 28, app.th["ghost"])
+            text(app, dpg, rl_mod.describe(r), "muted", tag="rl_state")
+        text(app, dpg, rl_mod.WHAT_IT_TESTS, "soft", wrap=0)
+        dpg.add_separator()
+        text(app, dpg, "ROBUSTNESS CHECK", "accent")
+        text(app, dpg, "Runs real picks in a hidden simulation at five camera levels. The arm you see does not move.", "soft", wrap=0)
+        with dpg.group(horizontal=True):
+            text(app, dpg, "Picks per level", "muted")
+            dpg.add_input_int(tag="in_rb_n", default_value=2, min_value=1, max_value=5, min_clamped=True, max_clamped=True, step=1,
+                              step_fast=1, width=90)
+            size(app, "in_rb_n", 90, None)
+            btn(app, dpg, "Run check (about 1 min)", "b_rb_run", app.on_rb_run, 190, 28, app.th["primary"])
+            btn(app, dpg, "Cancel", "b_rb_cancel", app.on_rb_cancel, 80, 28, app.th["ghost"], show=False)
+        text(app, dpg, "", "muted", tag="rb_msg", wrap=0)
+        with dpg.table(tag="t_rb", header_row=True, row_background=True, borders_innerH=True, policy=dpg.mvTable_SizingStretchProp):
+            for c_ in ("Camera level", "Picks ok", "Rate", "Place error"):
+                dpg.add_table_column(label=c_)
+            for i, (lab, _o) in enumerate(rl_mod.LEVELS):
+                with dpg.table_row():
+                    text(app, dpg, lab, "text")
+                    for j in range(3):
+                        dpg.add_text("-", tag="rb_%d_%d" % (i, j))
+        text(app, dpg, "", "text", tag="rb_hint", wrap=0)
+        dpg.add_separator()
+        btn(app, dpg, "Close", "b_rl_close", app.on_rl_close, 100, 28, app.th["ghost"])
 
 
 def _health_rows(app, dpg, pre, compact=False):
@@ -555,7 +642,7 @@ def apply_layout(app, vw, vh):
     dpg.configure_item("b_estop", pos=[r.x, r.y], width=r.w, height=r.h)
     dpg.configure_item("g_chips", pos=[L["chips"].x, L["chips"].y])
     dpg.configure_item("t_sim", pos=[L["chips"].x + L["chips"].w - int(130 * U), L["chips"].y + int(6 * U)])
-    dpg.configure_item("t_stats", pos=[L["chips"].x + int((4 * (208 + 8) + 10) * U), L["chips"].y + int(6 * U)])
+    dpg.configure_item("t_stats", pos=[L["chips"].x + int((4 * (CHIP_W + 8) + CHIP_HW_W + 8 + 10) * U), L["chips"].y + int(6 * U)])
     b = L["bottom"]
     dpg.configure_item("g_bot_l", pos=[b.x, b.y + int(2 * U)])
     right_w = int(U * (46 + 120 + 62 + 40 + 40 + 112 + 8 * 7))
@@ -569,7 +656,7 @@ def apply_layout(app, vw, vh):
     d = L["details"]
     dpg.configure_item("details_win", pos=[d.x, d.y], width=d.w, height=d.h, show=app.details_open)
     inner_w = d.w - int(24 * U)
-    fr = (("d_kin", 0.20), ("d_plot", 0.14), ("d_calib", 0.20), ("d_last", 0.15), ("d_safe", 0.15), ("log_win", 0.16))
+    fr = (("d_kin", 0.16), ("d_plot", 0.13), ("d_calib", 0.19), ("d_last", 0.12), ("d_safe", 0.12), ("d_hw", 0.16), ("log_win", 0.12))
     for tag, f in fr:
         dpg.configure_item(tag, width=int(inner_w * f) - int(8 * U), height=d.h - int(18 * U))
     # fixed widths / heights (after a scale change)
@@ -581,12 +668,14 @@ def apply_layout(app, vw, vh):
         if rh is not None and tag not in place:
             kw["height"] = rh
         if kw and dpg.does_item_exist(tag) and tag not in ("p_banner", "p_talk", "p_map", "p_cam", "p_info", "p_cubes", "p_belt", "p_last",
-                                                            "d_kin", "d_plot", "d_calib", "d_last", "d_safe", "log_win"):
+                                                            "d_kin", "d_plot", "d_calib", "d_last", "d_safe", "d_hw", "log_win"):
             dpg.configure_item(tag, **kw)
     # health popup centred
     pw_, ph_ = int(520 * U), int(405 * U)
     dpg.configure_item("health_win", width=pw_, height=ph_, pos=[max(0, (vw - pw_) // 2), max(0, int(vh * 0.2))])
     hh = min(int(700 * U), vh - int(30 * U))
     dpg.configure_item("help_win", width=int(560 * U), height=hh, pos=[max(0, (vw - int(560 * U)) // 2), max(int(8 * U), (vh - hh) // 2)])
+    rw_, rh_ = int(520 * U), min(int(700 * U), vh - int(20 * U))
+    dpg.configure_item("rl_win", width=rw_, height=rh_, pos=[max(0, (vw - rw_) // 2), max(int(8 * U), (vh - rh_) // 2)])
     app.layout_key = (vw, vh, app.f, app.details_open)
     return L

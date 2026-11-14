@@ -1,0 +1,14 @@
+wait 1
+set self.ui_req.append(("rl_open",))
+set self.rb_start()
+wait 8
+shot b7_robust_running
+waitfor self.rb["state"] != "running"
+wait 1
+shot b8_robust_done
+set self.on_rl_close()
+wait 1
+set self.ui_req.append(("details",))
+wait 1
+shot b9_details_backends
+end

@@ -1,0 +1,20 @@
+wait 1
+shot b0_start
+camshot b1_cam_normal
+fullcam b1_full_normal
+set self.set_realism({"noise": 4.0})
+camshot b2_cam_noise
+fullcam b2_full_noise
+set self.set_realism({"noise": 1.0, "light": 35.0})
+camshot b3_cam_dim
+fullcam b3_full_dim
+set self.set_realism({"light": 100.0, "blur": 3.0})
+camshot b4_cam_blur
+fullcam b4_full_blur
+set self.set_realism({"blur": 0.0, "hidden": 40.0})
+camshot b5_cam_hidden
+fullcam b5_full_hidden
+set self.on_rl_reset(); self.ui_req.append(("rl_open",))
+wait 1
+shot b6_popup_reset
+end

@@ -19,7 +19,7 @@ XARM_APP_VIEWPORT=1366x768 (force the control window size), XARM_APP_SCALE=1.0 (
 XARM_APP_ESTOP_PHASE=place (press STOP NOW when the run reaches that phase), XARM_APP_SETTINGS=<file>,
 XARM_APP_SCENARIO=<file> (scripted run: lines `cmd <text>`, `shot <name>`, `watch <phase> <name> [steps]`, `wait <s>`,
 `waitidle`, `waitfor <python expr on self>`, `set <python stmt on self>`, `click feed|belt|yes|no|retry|skip|resetcube`, `end`;
-`mapclick <n>` / `camclick <n>` / `realclick map|cam <n>` (real mouse) click cube n, `menu <label text>` picks a menu entry;
+`camshot <name>` / `fullcam <name>` (camera picture files), `mapclick <n>` / `camclick <n>` / `realclick map|cam <n>` (real mouse) click cube n, `menu <label text>` picks a menu entry;
 `cmd` returns when a plan card + ghost preview is waiting; set self.cfg['preview']=False to run typed commands at once).
 Talk (phase 3): chat + plan card (sim/ui_chat.py), ghost arm preview (sim/ghost.py), questions (sim/qa.py), failure words
 (sim/explain.py), undo stack (TaskRunner.undo_stack), beeps (sim/beep.py).
@@ -29,6 +29,11 @@ Results (phase 6): session event log (sim/session_log.py) -> PDF story + calcula
 session save / replay (results/sessions). Scenarios and replay run as a generator (self.driver) that types commands through the
 normal confirm flow; XARM_APP_REC_DIR / XARM_APP_SESSION_DIR redirect the output folders. Scenario hooks: self.start_mission("sort"),
 self.start_replay(path), self.save_session(), self.toggle_rec(), self.save_screenshots(), self.results.open(); `waitfor self.driver is None`.
+Hardware prep (phase 7): camera realism sliders + robustness check (sim/realism.py, sim/robustness.py, popup "Camera realism"),
+backend switch camera sim | webcam and robot sim | xArm dry-run (sim/backends.py, Details > Backends; the chip row shows DRY-RUN).
+Dry-run logs every command it would send to results/dry_run and sends nothing. Env: XARM_WEBCAM_INDEX (device number, default 0),
+XARM_APP_DRYRUN_DIR (log folder). Scenario helpers: self.set_realism({"noise": 3}), self.set_camera_backend("webcam"),
+self.set_robot_backend("xarm_dry_run"), self.rb_start(); `waitfor self.hw_idle()`, `waitfor self.rb["state"] == "done"`.
 Learn (phase 5): walkthrough + missions (sim/tutorial.py state machines, sim/ui_learn.py overlay), smart hints (sim/hints.py, shown in
 the status bar while idle), calibration guide (sim/calib_wizard.py). The tour starts at launch when "show at start" is on; test runs
 skip it unless XARM_APP_TOUR=1. Scenario `set` helpers: self.tour_start(), self.tour_action("next"), self.tut_start(), self.hint_k = n.
@@ -56,6 +61,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import sim_demo as sd  # noqa: E402  (adds ROOT + src/* to sys.path)
 from sim import belt_ctl as belt_ctl_mod  # noqa: E402
+from sim import backends as bk_mod  # noqa: E402
 from sim import beep  # noqa: E402
 from sim import belt_hints  # noqa: E402
 from sim import calib_cache as cc  # noqa: E402
@@ -68,6 +74,8 @@ from sim import health as health_mod  # noqa: E402
 from sim import hints as hints_mod  # noqa: E402
 from sim import intent as intent_mod  # noqa: E402
 from sim import qa as qa_mod  # noqa: E402
+from sim import realism as realism_mod  # noqa: E402
+from sim import robustness as rb_mod  # noqa: E402
 from sim import safety as safety_mod  # noqa: E402
 from sim import settings as settings_mod  # noqa: E402
 from sim import tts  # noqa: E402
@@ -191,6 +199,7 @@ def f1(v, fmt="%.1f"):
 class App:
     def __init__(self, test=False):
         self.t_start = time.perf_counter()
+        self.rb_thread = None                              # robustness worker thread (its log lines are dropped by tee)
         self.test = test
         self.dpg, self.S = dpg, S
         self.settings_path = os.environ.get("XARM_APP_SETTINGS") or (None if test else settings_mod.PATH)
@@ -278,6 +287,13 @@ class App:
         self.args = a
         self.P = sd.Pipeline(a)
         self.w = self.P.world
+        realism_mod.apply(self.P.cam, self.cfg["realism"])    # remembered camera realism (image effects only: the calibration stays valid)
+        self.bk = bk_mod.BackendSwitch(self.w, self.P.grab, log_dir=os.environ.get("XARM_APP_DRYRUN_DIR") or bk_mod.DRY_RUN_DIR,
+                                       webcam_index=int(os.environ.get("XARM_WEBCAM_INDEX", "0") or 0),
+                                       on_line=lambda t: self.tee("[dry-run] " + t))
+        self.bk_q, self.bk_probe, self.dry_mark, self.t_webcam, self.webcam_miss, self.webcam_tags = collections.deque(), None, 0, 0.0, 0, ""
+        self.rb = {"state": "idle", "msg": "", "rows": [], "cancel": False, "progress": (0, 1, 0, 1, ""), "ui_rows": -1}
+        self.rb_thread, self.calib_d = None, None
         self.limits = safety_mod.load_limits(self.P.ws)      # safety box: picks / places outside are refused (sim/safety.py)
         self.w.speed = safety_mod.clamp_speed(self.cfg["playback_speed"], self.cfg["speed_cap"])
         self.click_sel = None                               # cube number clicked on the map / camera (highlighted until its plan is done)
@@ -326,6 +342,7 @@ class App:
             beep.enabled = bool(self.cfg["beep"])
         self.start_brain_check()
         self.start_health_check()
+        self.apply_saved_backends()
         self.applied = {}
         self.sync_cube_widgets()
         for n, c in self.cs.items():
@@ -344,6 +361,8 @@ class App:
     # ------------------------------------------------------------ plumbing
     def tee(self, *a):
         s = " ".join(str(x) for x in a)
+        if self.rb_thread is not None and threading.current_thread() is self.rb_thread:      # hidden picks: no log flood
+            return
         print(s, flush=True)
         for ln in s.split("\n"):
             if ln.strip() and not (ln.startswith(("id ", "----")) or re.match(r"run\d+-c\d+", ln)):
@@ -404,6 +423,7 @@ class App:
         if self.learn is not None:
             self.learn.update(now)
         self.update_results(now)
+        self.update_hw(now)
         vw, vh = dpg.get_viewport_client_width(), dpg.get_viewport_client_height()
         if (vw, vh, self.f, self.details_open) != self.layout_key:
             self.relayout(vw, vh)
@@ -450,7 +470,8 @@ class App:
         if T is not None and self.P.K is not None:
             rv, _ = cv2.Rodrigues(T[:3, :3])
             cv2.drawFrameAxes(out, self.P.K, self.P.dist, rv, T[:3, 3], 0.05, 5)
-        self.set_cam(out)
+        if self.bk.camera_kind == "sim":                       # webcam preview stays on screen: picks run on the simulated camera
+            self.set_cam(out)
         self.pump()
 
     def preview(self):
@@ -460,7 +481,10 @@ class App:
         self.P.sync_aux()
         w, h = PREV_W, PREV_H           # TinyRenderer cost ~ pixels: 400x225 ~ 35 ms vs 640x360 ~ 95 ms
         img = self.P.aux.p.getCameraImage(w, h, cam.view, cam.proj, renderer=pb.ER_TINY_RENDERER, shadow=0)[2]
-        return cv2.cvtColor(np.asarray(img, np.uint8).reshape(h, w, 4)[:, :, :3], cv2.COLOR_RGB2BGR)
+        out = cv2.cvtColor(np.asarray(img, np.uint8).reshape(h, w, 4)[:, :, :3], cv2.COLOR_RGB2BGR)
+        if not realism_mod.is_default(self.cfg["realism"]):        # same slider effects as the full camera model (cheap version)
+            out = realism_mod.degrade_preview(out, self.cfg["realism"], self.P.cam.rng, self.P.tag_patches(), scale=w / float(cam.W))
+        return out
 
     def cam_ring(self, img):
         """Highlight the clicked cube in the camera image: dark outline + yellow ring (shape, not colour only)."""
@@ -750,7 +774,7 @@ class App:
             if time.perf_counter() - self.menu["t"] < 0.25:
                 return
             self.close_menu(clear=True)
-        if any(inside(t) for t in ("health_win", "help_win", "details_win", "calib_win", "tut_win")):
+        if any(inside(t) for t in ("health_win", "help_win", "details_win", "calib_win", "tut_win", "rl_win")):
             return
         for src, tag in (("map", "dl_map"), ("cam", "img_cam")):
             if inside(tag):
@@ -761,6 +785,9 @@ class App:
     def click_at(self, src, u, v, screen):
         """Pixel (u, v) of the scene map / camera image was clicked: which cube is there? -> menu."""
         if self.map_blocked():
+            return None
+        if src == "cam" and self.bk.camera_kind != "sim":
+            self.chat_say("robot", "The camera view shows the webcam, not the simulation. Click the scene map instead.", "amber")
             return None
         cubes = self.cube_poses()
         if src == "map":
@@ -1082,6 +1109,8 @@ class App:
             return
         if k == "esc":
             self.ui_req.append(("menuclose",))
+            if dpg.is_item_shown("rl_win"):
+                dpg.configure_item("rl_win", show=False)
             self.on_estop()
         elif k in ("slash", "help"):
             shift = dpg.is_key_down(dpg.mvKey_LShift) or (hasattr(dpg, "mvKey_RShift") and dpg.is_key_down(dpg.mvKey_RShift))
@@ -1192,6 +1221,22 @@ class App:
                     dpg.set_value("sl_speed", cap)
                     self.cfg["playback_speed"] = cap
                 self.save_cfg()
+            elif r[0] == "realism":
+                self.set_realism({r[1]: r[2]})
+            elif r[0] == "rl_reset":
+                self.set_realism(dict(realism_mod.DEFAULTS), widgets=True)
+            elif r[0] == "rl_open":
+                dpg.configure_item("rl_win", show=True)
+            elif r[0] == "hw_chip":
+                if not self.details_open:
+                    self.details_open, self.cfg["details_open"], self.layout_key = True, True, None
+                    self.save_cfg()
+            elif r[0] == "cam_backend":
+                self.set_camera_backend(r[1])
+            elif r[0] == "robot_backend":
+                self.set_robot_backend(r[1])
+            elif r[0] == "rb_run":
+                self.rb_start()
             elif r[0] == "limits":
                 self.cfg["show_limits"] = bool(r[1])
                 self.painter.show_limits = bool(r[1])
@@ -1218,6 +1263,8 @@ class App:
         self.last_msg = (("Stopped. Queue cleared, belt and auto modes off. Ready." if auto else "Stopped. Queue cleared. Ready."), AMBER)
         self.chat_say("robot", self.last_msg[0], "amber")
         self.slog.add("stop", where="idle")
+        if self.bk.dry_run:
+            self.bk.robot.stop("STOP NOW (idle)")
         self.drv_cancel("Scenario stopped by STOP NOW.")
         self.tee("[stop] STOP NOW (idle): queue cleared")
 
@@ -1255,6 +1302,8 @@ class App:
         self.chat_say("robot", "Stopped. The arm halted where it was, the queue is cleared and the belt and auto modes are off.", "amber")
         self.tee("[stop] STOP NOW: motion aborted, queue cleared")
         self.slog.add("stop", where="moving")
+        if self.bk.dry_run:
+            self.bk.robot.stop("STOP NOW (moving)")
         self.drv_cancel("Scenario stopped by STOP NOW.")
         self.test_result = "STOPPED"
 
@@ -1357,7 +1406,8 @@ class App:
         belt = (("Belt: none", "off") if b is None else
                 (("Belt: %.1f cm/s  ON%s" % (100 * b.speed, "  auto" if self.auto_text() else ""), "ok") if b.running
                  else ("Belt: OFF%s" % ("  auto" if self.auto_text() else ""), "off")))
-        for tag, (label, lvl) in (("chip_cal", cal), ("chip_voice", voice), ("chip_brain", brain), ("chip_belt", belt)):
+        hw = ("Camera: opening webcam ...", "wait") if self.bk_probe is not None else self.bk.chip()
+        for tag, (label, lvl) in (("chip_cal", cal), ("chip_voice", voice), ("chip_brain", brain), ("chip_belt", belt), ("chip_hw", hw)):
             self._cfg(tag, label=label)
             self._theme(tag, "chip_" + lvl)
 
@@ -2076,6 +2126,7 @@ class App:
 
     # ------------------------------------------------------------ calibration
     def install_calib(self, d, source):
+        self.calib_d = d
         self.P.apply_calib(d)
         self.P.calib_info = {"source": source, "timestamp": d["timestamp"]}
         self.w.set_arm(sd.S["park_q"])       # apply_calib leaves the arm at ready; idle pose = park
@@ -2682,6 +2733,7 @@ class App:
     def finish_command(self, tasks, recs, text, source, ok, n_ok, dt):
         """Chat summary of a command + failure card (or one automatic retry)."""
         stopped = self.cmd_stop
+        self.dry_summary()
         if self.click_sel is not None:
             self.click_sel, self.cam_dirty = None, True
         failed = [(i, tasks[i], r) for i, r in enumerate(recs) if r.get("outcome") not in ("SUCCESS", "SKIPPED")]
@@ -3081,6 +3133,254 @@ class App:
                 self.tee("[test] report: %s" % self.report_msg)
             self.test_stage = 4
 
+    # ------------------------------------------------------------ hardware prep (phase 7): realism, robustness, backends
+    def on_realism(self, sender, app_data, user_data):
+        self.ui_req.append(("realism", user_data, float(app_data)))
+
+    def on_rl_reset(self):
+        self.ui_req.append(("rl_reset",))
+
+    def on_rl_open(self):
+        self.ui_req.append(("rl_open",))
+
+    def on_rl_close(self, *a):
+        dpg.configure_item("rl_win", show=False)
+
+    def on_chip_hw(self):
+        self.ui_req.append(("hw_chip",))
+
+    def on_backend_cam(self, sender, app_data):
+        kind = next((k for k, v in bk_mod.CAMERA_LABELS.items() if v == app_data), "sim")
+        self.ui_req.append(("cam_backend", kind))
+
+    def on_backend_robot(self, sender, app_data):
+        kind = next((k for k, v in bk_mod.ROBOT_LABELS.items() if v == app_data), "sim")
+        self.ui_req.append(("robot_backend", kind))
+
+    def on_rb_run(self):
+        self.ui_req.append(("rb_run",))
+
+    def on_rb_cancel(self):
+        self.rb["cancel"] = True
+
+    def on_dry_log(self):
+        d = self.bk.log_dir
+        os.makedirs(d, exist_ok=True)
+        if self.test:
+            self.tee("[test] would open %s" % d)
+            return
+        try:
+            os.startfile(d)                                     # noqa: S606  Windows Explorer on the log folder
+        except OSError as e:
+            self.chat_say("robot", "Could not open the log folder: %s" % e, "amber")
+
+    def hw_idle(self):
+        """No webcam probe running (scenario helper)."""
+        return self.bk_probe is None and not self.bk_q
+
+    def set_realism(self, upd, widgets=False):
+        """Change the camera realism (image effects only, calibration untouched) and remember it."""
+        r = dict(self.cfg["realism"])
+        r.update(upd)
+        r = realism_mod.clean(r)
+        self.cfg["realism"] = r
+        realism_mod.apply(self.P.cam, r)
+        for k, v in r.items():
+            dpg.set_value("sl_rl_" + k, v)
+        dpg.set_value("rl_state", realism_mod.describe(r))
+        self.cam_frozen, self.cam_dirty = False, True
+        self.save_cfg()
+        self.tee("[realism] %s" % realism_mod.describe(r))
+
+    def sync_hw_widgets(self):
+        dpg.set_value("cb_camera", bk_mod.CAMERA_LABELS[self.bk.camera_kind])
+        dpg.set_value("cb_robot", bk_mod.ROBOT_LABELS[self.bk.robot_kind])
+
+    def hw_say(self, msg, ok=True):
+        self.chat_say("robot", msg, "green" if ok else "amber")
+        self.last_msg = (msg, GREEN if ok else AMBER)
+        self.tee("[backend] " + msg)
+
+    def apply_saved_backends(self):
+        b = self.cfg["backends"]
+        if b["robot"] != "sim":
+            self.set_robot_backend(b["robot"], quiet=True)
+        if b["camera"] != "sim":
+            self.set_camera_backend(b["camera"], quiet=True)
+
+    def set_robot_backend(self, kind, quiet=False):
+        if self.busy:
+            self.chat_say("robot", "The arm is busy. Change the robot when it has stopped.", "amber")
+            self.sync_hw_widgets()
+            return
+        ok, msg = self.bk.select_robot(kind)
+        self.dry_mark = getattr(self.bk.robot, "count", 0)
+        self.cfg["backends"]["robot"] = self.bk.robot_kind
+        self.save_cfg()
+        self.slog.add("backend", what="robot", to=self.bk.robot_kind)
+        if dpg.does_item_exist("cb_robot"):
+            self.sync_hw_widgets()
+        if not quiet or self.bk.dry_run:
+            self.hw_say(msg, ok)
+
+    def set_camera_backend(self, kind, quiet=False):
+        if kind == "sim":
+            ok, msg = self.bk.select_camera("sim")
+            self.after_camera_backend(ok, msg, quiet)
+            return
+        if self.bk_probe is not None:
+            return
+        idx = self.bk.webcam_index
+        self.bk_probe = threading.Thread(target=self._probe_webcam, args=(idx,), daemon=True)
+        self.bk_probe.start()
+
+    def _probe_webcam(self, idx):
+        cam = bk_mod.WebcamCamera(idx)
+        ok, msg = cam.start()
+        self.bk_q.append((cam, ok, msg))
+
+    def after_camera_backend(self, ok, msg, quiet=False):
+        self.cfg["backends"]["camera"] = self.bk.camera_kind
+        self.save_cfg()
+        self.slog.add("backend", what="camera", to=self.bk.camera_kind)
+        self.webcam_miss, self.cam_frozen, self.cam_dirty = 0, False, True
+        self.webcam_tags = ""
+        if dpg.does_item_exist("cb_camera"):
+            self.sync_hw_widgets()
+        if not quiet or not ok or self.bk.camera_kind != "sim":
+            self.hw_say(msg, ok)
+
+    def webcam_tick(self, now):
+        """Webcam mode, idle: live picture + AprilTag outlines in the camera panel (no pose, no picks)."""
+        if now - self.t_webcam < 0.15:
+            return
+        self.t_webcam = now
+        frame = self.bk.camera.grab()
+        if frame is None:
+            self.webcam_miss += 1
+            if self.webcam_miss > 40:
+                ok, msg = self.bk.select_camera("sim")
+                self.after_camera_backend(False, "The webcam stopped sending pictures. Back on the simulated camera.", False)
+            return
+        self.webcam_miss = 0
+        dets = {}
+        try:
+            dets = self.P.detect(frame)
+        except Exception:                                           # noqa: BLE001  a bad frame never breaks the app
+            pass
+        out = frame.copy()
+        for tid, c in dets.items():
+            cv2.polylines(out, [c.astype(np.int32).reshape(-1, 1, 2)], True, (90, 255, 140), 3)
+            cv2.putText(out, "id%d" % tid, (int(c[0, 0]), int(c[0, 1]) - 8), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (90, 255, 140), 3)
+        self.webcam_tags = ("tags seen: " + ", ".join(str(t) for t in sorted(dets))) if dets else "no tag in view"
+        self.set_cam(out)
+
+    def update_hw(self, now):
+        """Backend probe results, camera title, Details > Backends text, robustness widgets (cheap, cached)."""
+        while self.bk_q:
+            cam, ok, msg = self.bk_q.popleft()
+            self.bk_probe = None
+            ok, msg = self.bk.adopt_camera(cam, ok, msg)
+            self.after_camera_backend(ok, msg)
+        if not dpg.does_item_exist("hw_status"):
+            return
+        cam_k = self.bk.camera_kind
+        r = self.cfg["realism"]
+        if cam_k == "webcam":
+            title = "CAMERA (WEBCAM, TAGS ONLY) - %s" % (self.webcam_tags or "starting ...")
+        elif realism_mod.is_default(r):
+            title = "CAMERA (SIMULATED) - CLICK A CUBE"
+        else:
+            title = "CAMERA (SIMULATED, %s) - CLICK A CUBE" % realism_mod.describe(r).upper()
+        self._val("t_cam_title", title)
+        parts = ["Camera: %s." % ("webcam, tags only" if cam_k == "webcam" else "simulated"),
+                 ("Robot: DRY-RUN, log only." if self.bk.dry_run else "Robot: simulated.")]
+        self._val("hw_status", "  ".join(parts))
+        if self.bk.dry_run:
+            rb = self.bk.robot
+            self._val("hw_last", "%d commands logged\n" % rb.count + "\n".join(list(rb.last_lines)[-3:]))
+        else:
+            self._val("hw_last", "")
+        self.update_rb(now)
+
+    def dry_summary(self):
+        if not self.bk.dry_run:
+            return
+        rb = self.bk.robot
+        n = rb.count - self.dry_mark
+        self.dry_mark = rb.count
+        if n > 0:
+            self.chat_say("robot", "Dry-run: %d command%s logged, 0 sent. File: %s" % (
+                n, "" if n == 1 else "s", os.path.relpath(rb.log_path, ROOT).replace("\\", "/") if rb.log_path.startswith(ROOT) else rb.log_path), "amber")
+
+    # ---- robustness check
+    def rb_start(self):
+        rb = self.rb
+        if rb["state"] == "running":
+            return
+        if self.calib_d is None or not self.calibrated():
+            self.chat_say("robot", "The camera is not calibrated yet. Wait for the green Calibrated chip, then run the check.", "amber")
+            return
+        if self.busy:
+            self.chat_say("robot", "The arm is busy. Run the check when it has stopped.", "amber")
+            return
+        n = int(dpg.get_value("in_rb_n"))
+        rb.update(state="running", msg="Starting ...", rows=[], cancel=False, progress=(0, len(realism_mod.LEVELS), 0, n, ""), ui_rows=-1)
+        self.chat_say("robot", "Robustness check started: %d picks at each of %d camera levels, in a hidden simulation. About %d s." % (
+            n, len(realism_mod.LEVELS), int(6 * n * len(realism_mod.LEVELS))), "amber")
+        self.slog.add("robustness_start", n=n)
+        self.rb_thread = threading.Thread(target=self.rb_worker, args=(n,), daemon=True)
+        self.rb_thread.start()
+
+    def rb_worker(self, n):
+        rb, close = self.rb, None
+        try:
+            attempt, close = rb_mod.make_attempt(self.args, self.calib_d)
+
+            def prog(li, nl, i, nn, label):
+                rb["progress"] = (li, nl, i, nn, label)
+
+            rb["rows"] = rb_mod.run(attempt, realism_mod.LEVELS, n=n, progress=prog, cancel=lambda: rb["cancel"] or self.cancel)
+            rb["state"] = "cancelled" if rb["cancel"] else "done"
+        except Exception as e:                                       # noqa: BLE001
+            rb["state"], rb["msg"] = "error", "%s: %s" % (type(e).__name__, e)
+        finally:
+            if close is not None:
+                close()
+
+    def update_rb(self, now):
+        rb = self.rb
+        st = rb["state"]
+        running = st == "running"
+        self._cfg("b_rb_run", enabled=not running and not self.busy)
+        self._cfg("b_rb_cancel", show=running)
+        if running:
+            li, nl, i, nn, label = rb["progress"]
+            self._val("rb_msg", "Level %d of %d (%s), pick %d of %d ..." % (li + 1, nl, label, i + 1, nn))
+        rows = rb["rows"]
+        sig = (st, len(rows), sum(r["n"] for r in rows))
+        if sig != self._ui_cache.get("rb_sig"):
+            self._ui_cache["rb_sig"] = sig
+            for i in range(len(realism_mod.LEVELS)):
+                r = rows[i] if i < len(rows) else None
+                for j, v in enumerate(("-", "-", "-") if r is None or not r["n"] else
+                                      ("%d / %d" % (r["ok"], r["n"]), "%.0f %%" % (100 * r["rate"]),
+                                       "%.1f mm" % r["mean_err_mm"] if r["mean_err_mm"] is not None else "-")):
+                    dpg.set_value("rb_%d_%d" % (i, j), v)
+            dpg.set_value("rb_hint", rb_mod.hint_text(rows) if st in ("done", "cancelled") else "")
+        if st in ("done", "cancelled", "error") and not rb.get("told"):
+            rb["told"] = True
+            if st == "error":
+                self._val("rb_msg", "The check failed: " + rb["msg"])
+                self.chat_say("robot", "The robustness check failed: " + rb["msg"], "red")
+            else:
+                self._val("rb_msg", "Done." if st == "done" else "Cancelled.")
+                self.chat_say("robot", ("Robustness check %s. Picks that worked, per camera level:\n%s\n%s" % (
+                    "done" if st == "done" else "cancelled (partial)", "\n".join(rb_mod.table_lines(rows)), rb_mod.hint_text(rows))), "green" if st == "done" else "amber")
+                self.slog.add("robustness_done", rows=[{k: r[k] for k in ("label", "n", "ok", "rate", "mean_err_mm")} for r in rows])
+        if running:
+            rb["told"] = False
+
     # ------------------------------------------------------------ scripted scenario (test hook)
     def scn_action(self, a):
         if a[0] == "feed":
@@ -3134,6 +3434,17 @@ class App:
                     self.pump(force=True)
                     time.sleep(0.12)
                 self.take_shots(arg)
+            elif op in ("camshot", "fullcam"):                    # camera panel picture (2x) / one full camera-model frame, to the shots folder
+                os.makedirs(self.shots, exist_ok=True)
+                if op == "camshot":
+                    for _ in range(8):
+                        self.pump(force=True)
+                        time.sleep(0.12)
+                    img = cv2.resize(self.grab_cam(), (2 * CAM_W, 2 * CAM_H), interpolation=cv2.INTER_CUBIC)
+                else:
+                    img = self.P.grab()
+                cv2.imwrite(os.path.join(self.shots, arg + ".png"), img)
+                self.tee("[scn] saved %s" % arg)
             elif op == "watch":
                 ph, name, *rest = arg.split()
                 self.watch.append([ph, name, int(rest[0]) if rest else 20, 0])
@@ -3254,7 +3565,9 @@ class App:
                     tf = time.perf_counter()
                     self.cube_follow()
                     self.prof["cube_follow"] += time.perf_counter() - tf
-                    if not self.cam_frozen and now - self.t_cam > 0.3 and (self.cam_dirty or now - self.t_cam > 5.0):
+                    if self.bk.camera_kind != "sim":
+                        self.webcam_tick(now)
+                    elif not self.cam_frozen and now - self.t_cam > 0.3 and (self.cam_dirty or now - self.t_cam > 5.0):
                         self.t_cam = now
                         self.cam_dirty = False
                         tg = time.perf_counter()
@@ -3319,8 +3632,15 @@ class App:
             self.save_cfg()
         except Exception:
             pass
-        if self.worker is not None:
-            self.worker.join(timeout=8)
+        self.rb["cancel"] = True
+        for th in (self.worker, self.rb_thread):
+            if th is not None:
+                th.join(timeout=8)
+        try:
+            self.bk.close()
+        except Exception:                                       # noqa: BLE001
+            pass
+
         try:
             self.P.close()
         except Exception:

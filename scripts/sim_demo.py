@@ -269,10 +269,21 @@ class Pipeline:
         x.p.resetBasePositionAndOrientation(x.cube, pos, orn)
         x.p.resetBaseVelocity(x.cube, [0, 0, 0], [0, 0, 0])
 
+    def tag_patches(self):
+        """[(u, v, w_px, h_px)] of every visible cube tag in IDEAL pixels (realism 'tag partly hidden'). A simulated physical
+        obstruction, so it uses the true scene on purpose; perception never sees these numbers."""
+        if self.cam.cfg.get("hidden_frac", 0.0) <= 0:
+            return None
+        from sim import realism
+        a = self.aux
+        bodies = list(a.cubes.values()) if a.cubes else ([a.cube] if a.cube is not None else [])
+        Ts = [T_from(*a.p.getBasePositionAndOrientation(b)) for b in bodies]
+        return realism.tag_patches(self.cam.K_true, self.cam.T_world_cam_true, Ts, self.edge)
+
     def grab(self):
         self.n_renders += 1
         self.sync_aux()
-        return self.cam.render(self.aux.p, gui=False)
+        return self.cam.render(self.aux.p, gui=False, patches=self.tag_patches())
 
     def detect(self, img):
         """-> {tag_id: corners 4x2 (OpenCV TL,TR,BR,BL)}"""

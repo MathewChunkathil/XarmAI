@@ -1,4 +1,4 @@
-# GUI v2 plan — STATUS: Phase 6 done (results: PDF story + calc sheets, stats strip, scenarios, record, session replay). Phase 7 open.
+# GUI v2 plan — STATUS: Phase 7 done - all phases complete.
 
 SIMULATION ONLY. Nothing here is built yet. Mark each item OK / change / drop.
 

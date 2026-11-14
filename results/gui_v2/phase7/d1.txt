@@ -1,0 +1,24 @@
+wait 1
+set self.ui_req.append(("details",))
+set self.set_realism({"noise": 4.0, "blur": 2.0})
+camshot d1_cam_noise_blur
+set self.set_realism({"noise": 1.0, "blur": 0.0, "hidden": 40.0, "light": 45.0})
+camshot d2_cam_dim_hidden
+set self.ui_req.append(("rl_open",))
+set self.rb_start()
+waitfor self.rb["state"] != "running"
+wait 1
+shot d3_robust_done
+set self.on_rl_reset(); self.on_rl_close()
+wait 1
+set self.set_robot_backend("xarm_dry_run")
+cmd put the green cube in zone 3
+click yes
+waitidle
+wait 1
+shot d4_dryrun_pick
+set self.set_camera_backend("webcam")
+waitfor self.hw_idle()
+wait 2
+shot d5_webcam_missing
+end

@@ -37,6 +37,8 @@ DEFAULTS = {
     "mission_best": {},                 # {scenario id: {"score": int, "time_s": float, "stamp": str}}  best scenario scores (sim/missions.py)
     "auto_confirm_demo": False,         # scenarios / session replay answer the plan card by themselves (demo mode)
     "rec_max_s": 60,                    # a recording stops by itself after this many seconds (keeps the clip small)
+    "realism": {"noise": 1.0, "light": 100.0, "blur": 0.0, "hidden": 0.0},      # camera realism sliders (sim/realism.py), UI units
+    "backends": {"camera": "sim", "robot": "sim"},      # camera: sim | webcam   robot: sim | xarm_dry_run  (webcam falls back to sim when none)
 }
 
 
@@ -107,6 +109,11 @@ def clean(d):
                 if sc is not None and ts is not None:
                     good[str(k)] = {"score": int(sc), "time_s": ts, "stamp": str(v.get("stamp", ""))[:32]}
     out["mission_best"] = good
+    from sim import realism as realism_mod
+    out["realism"] = realism_mod.clean(d.get("realism"))
+    bk = d.get("backends") if isinstance(d.get("backends"), dict) else {}
+    out["backends"] = {"camera": bk.get("camera") if bk.get("camera") in ("sim", "webcam") else "sim",
+                       "robot": bk.get("robot") if bk.get("robot") in ("sim", "xarm_dry_run") else "sim"}
     out["version"] = VERSION
     return out
 
