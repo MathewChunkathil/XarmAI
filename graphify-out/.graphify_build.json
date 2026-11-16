@@ -1,0 +1,7 @@
+{
+  "excludes": [
+    "results",
+    "results/**",
+    "**/results/**"
+  ]
+}
